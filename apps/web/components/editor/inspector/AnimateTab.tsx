@@ -1,9 +1,20 @@
 'use client';
 
 import React, { useState } from 'react';
-import { AnimationSlot, TimelineClip } from '../../../lib/editor/types';
+import { AnimationSlot, EasingName, TimelineClip } from '../../../lib/editor/types';
 import { ANIMATION_BUNDLES, AnimationDirection } from '../../../lib/editor/engine/animations';
 import { Sparkles } from 'lucide-react';
+
+const EASING_OPTIONS: Array<{ id: EasingName; label: string }> = [
+  { id: 'easeOutCubic', label: 'Smooth Out' },
+  { id: 'easeOutBack', label: 'Pop Back' },
+  { id: 'easeOutElastic', label: 'Elastic' },
+  { id: 'spring', label: 'Spring' },
+  { id: 'easeOutExpo', label: 'Snap Expo' },
+  { id: 'easeOutBounce', label: 'Bounce' },
+  { id: 'easeInOutCubic', label: 'In & Out' },
+  { id: 'linear', label: 'Linear' },
+];
 
 interface AnimateTabProps {
   clip: TimelineClip;
@@ -130,6 +141,7 @@ export function AnimateTab({ clip, onUpdateAnimation, rangeTx }: AnimateTabProps
               {...rangeTx(`Adjust ${dir} animation intensity`)}
               onChange={(e) =>
                 onUpdateAnimation(clip.id, dir, {
+                  ...activeSlot,
                   presetId: selectedId,
                   duration,
                   intensity: parseFloat(e.target.value),
@@ -138,6 +150,68 @@ export function AnimateTab({ clip, onUpdateAnimation, rangeTx }: AnimateTabProps
               className="h-1 w-full cursor-pointer appearance-none rounded bg-zinc-800 accent-cyan-500"
             />
           </div>
+
+          {dir !== 'middle' && (
+            <div className="space-y-2 pt-1.5 border-t border-zinc-800">
+              <div>
+                <label className="mb-1 block text-[10px] font-mono uppercase text-zinc-400">
+                  Easing Curve
+                </label>
+                <select
+                  value={activeSlot?.easing || 'easeOutCubic'}
+                  onChange={(e) =>
+                    onUpdateAnimation(clip.id, dir, {
+                      ...activeSlot,
+                      presetId: selectedId,
+                      duration,
+                      intensity,
+                      easing: e.target.value as EasingName,
+                    })
+                  }
+                  className="w-full rounded border border-zinc-800 bg-zinc-950 px-2 py-1 text-[11px] text-zinc-200"
+                >
+                  {EASING_OPTIONS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {dir === 'in' && clip.type === 'text' && (
+                <div>
+                  <label className="mb-1 block text-[10px] font-mono uppercase text-zinc-400">
+                    Animate By
+                  </label>
+                  <div className="grid grid-cols-3 gap-1">
+                    {(['none', 'words', 'chars'] as const).map((splitMode) => (
+                      <button
+                        key={splitMode}
+                        type="button"
+                        onClick={() =>
+                          onUpdateAnimation(clip.id, dir, {
+                            ...activeSlot,
+                            presetId: selectedId,
+                            duration,
+                            intensity,
+                            split: splitMode,
+                            stagger: splitMode === 'chars' ? 0.045 : splitMode === 'words' ? 0.09 : undefined,
+                          })
+                        }
+                        className={`rounded border py-1 text-[10px] capitalize cursor-pointer ${
+                          (activeSlot?.split || 'none') === splitMode
+                            ? 'border-cyan-500 bg-cyan-950/50 text-cyan-200'
+                            : 'border-zinc-800 bg-zinc-950 text-zinc-400'
+                        }`}
+                      >
+                        {splitMode === 'none' ? 'Block' : splitMode}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
     </div>

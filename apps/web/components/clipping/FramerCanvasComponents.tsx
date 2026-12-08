@@ -3,19 +3,26 @@
 /* eslint-disable @next/next/no-img-element */
 import React, { useRef, useEffect, useState } from 'react';
 import {
+  CropRegionRect,
   FramerBox,
   FramerSettings,
   MediaAsset,
   TimelineClip,
 } from '../../lib/editor/types';
-import { buildCssFilter } from '../../lib/editor/render-utils';
 import { evaluateClipMotion } from '../../lib/editor/engine/animations';
+import { buildCssFilter } from '../../lib/editor/render-utils';
 import {
   evaluateClipSpeedAtTime,
   mapTimelineToSourceOffset,
 } from '../../lib/editor/engine/velocity';
 import { WebGL2LayerProcessor } from '../../lib/editor/engine/compositor-webgl';
 import { extractColorGradeValues } from '../../lib/editor/engine/grading';
+import {
+  computeCornerRadiusPx,
+  computeCropToSlotCoverRect,
+  getSlotRectsFromFramer,
+  resolvePipStyle,
+} from '../../lib/editor/engine/framer';
 
 export interface InteractiveFramerBoxProps {
   box: FramerBox;
@@ -23,6 +30,8 @@ export interface InteractiveFramerBoxProps {
   containerRef: React.RefObject<HTMLDivElement | null>;
   onInteractionStart?: (label?: string) => void;
   onInteractionEnd?: () => void;
+  effectiveCoverPct?: CropRegionRect | null;
+  lockedPctRatio?: number | null;
 }
 
 export function InteractiveFramerBox({
@@ -31,11 +40,16 @@ export function InteractiveFramerBox({
   containerRef,
   onInteractionStart,
   onInteractionEnd,
+  effectiveCoverPct,
+  lockedPctRatio,
 }: InteractiveFramerBoxProps) {
   const isTop = box.id === 'top';
-  const themeBorder = isTop ? 'border-emerald-500' : 'border-sky-400';
-  const themeBg = isTop ? 'bg-emerald-500/10' : 'bg-sky-500/10';
-  const badgeBg = isTop ? 'bg-emerald-600' : 'bg-sky-600';
+  const themeBorder = isTop ? 'border-zinc-100' : 'border-zinc-400';
+  const themeBg = isTop ? 'bg-white/[0.04]' : 'bg-zinc-400/[0.04]';
+  const badgeBg = isTop
+    ? 'bg-zinc-100 text-zinc-950 border border-white'
+    : 'bg-zinc-900/95 text-zinc-100 border border-zinc-600';
+  const dotColor = isTop ? 'bg-zinc-900' : 'bg-zinc-300';
 
   const handlePointerDownMove = (e: React.PointerEvent) => {
     e.stopPropagation();
@@ -91,20 +105,36 @@ export function InteractiveFramerBox({
       let newW = startW;
       let newH = startH;
 
-      if (handle.includes('e')) newW = Math.max(15, Math.min(100 - startX, startW + deltaX));
-      if (handle.includes('s')) newH = Math.max(15, Math.min(100 - startY, startH + deltaY));
+      if (handle.includes('e')) newW = Math.max(12, Math.min(100 - startX, startW + deltaX));
+      if (handle.includes('s')) newH = Math.max(12, Math.min(100 - startY, startH + deltaY));
       if (handle.includes('w')) {
-        const potentialW = Math.max(15, startW - deltaX);
+        const potentialW = Math.max(12, startW - deltaX);
         if (startX + (startW - potentialW) >= 0) {
           newW = potentialW;
           newX = startX + (startW - potentialW);
         }
       }
       if (handle.includes('n')) {
-        const potentialH = Math.max(15, startH - deltaY);
+        const potentialH = Math.max(12, startH - deltaY);
         if (startY + (startH - potentialH) >= 0) {
           newH = potentialH;
           newY = startY + (startH - potentialH);
+        }
+      }
+
+      if (lockedPctRatio && lockedPctRatio > 0) {
+        if (handle === 'n' || handle === 's') {
+          const targetW = Math.max(12, Math.min(100 - newX, newH * lockedPctRatio));
+          newW = targetW;
+          newH = newW / lockedPctRatio;
+        } else {
+          const targetH = newW / lockedPctRatio;
+          if (newY + targetH <= 100) {
+            newH = Math.max(12, targetH);
+          } else {
+            newH = Math.max(12, 100 - newY);
+            newW = newH * lockedPctRatio;
+          }
         }
       }
 
@@ -149,11 +179,32 @@ export function InteractiveFramerBox({
       onPointerDown={handlePointerDownMove}
     >
       <div
-        className={`absolute -top-7 left-0 ${badgeBg} text-white font-medium text-[11px] px-2 py-0.5 rounded-sm shadow-md flex items-center gap-1.5 whitespace-nowrap pointer-events-none`}
+        className={`absolute -top-7 left-0 ${badgeBg} font-medium text-[11px] px-2 py-0.5 rounded-sm shadow-md flex items-center gap-1.5 whitespace-nowrap pointer-events-none`}
       >
-        <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
+        <span className={`w-1.5 h-1.5 rounded-full ${dotColor}`} />
         <span>{box.label}</span>
       </div>
+
+      {/* Subtle inner dashed safe-cover guide showing exact slot-matched region */}
+      {effectiveCoverPct &&
+        box.width > 0 &&
+        box.height > 0 &&
+        (Math.abs(effectiveCoverPct.width - box.width) > 1.2 ||
+          Math.abs(effectiveCoverPct.height - box.height) > 1.2) && (
+          <div
+            className="absolute border border-dashed border-white/60 pointer-events-none"
+            style={{
+              left: `${((effectiveCoverPct.x - box.x) / box.width) * 100}%`,
+              top: `${((effectiveCoverPct.y - box.y) / box.height) * 100}%`,
+              width: `${(effectiveCoverPct.width / box.width) * 100}%`,
+              height: `${(effectiveCoverPct.height / box.height) * 100}%`,
+            }}
+          >
+            <span className="absolute bottom-0.5 right-1 text-[8px] font-mono uppercase tracking-wider text-white/80 bg-black/70 px-1 rounded">
+              Cover
+            </span>
+          </div>
+        )}
 
       <div className="absolute inset-0 flex items-center justify-center pointer-events-none opacity-40">
         <div className="w-4 h-[1px] bg-white" />
@@ -172,7 +223,7 @@ export function InteractiveFramerBox({
   );
 }
 
-// Live 9:16 Split Preview with WebGL2 Pro Grading, Masks, Animations, Stickers & Rich Text Overlays
+// Live Split Preview with unified crop-to-slot cover math, WebGL2 shader support, & reactive repaints
 export function SplitResultPreview({
   videoAsset,
   primaryClip,
@@ -186,6 +237,7 @@ export function SplitResultPreview({
   volume,
   selectedClipId,
   onSelectClip,
+  compact = false,
 }: {
   videoAsset: MediaAsset;
   primaryClip?: TimelineClip;
@@ -199,14 +251,13 @@ export function SplitResultPreview({
   volume: number;
   selectedClipId?: string | null;
   onSelectClip?: (clipId: string | null) => void;
+  compact?: boolean;
 }) {
-  const topVideoRef = useRef<HTMLVideoElement>(null);
-  const bottomVideoRef = useRef<HTMLVideoElement>(null);
+  const sourceVideoRef = useRef<HTMLVideoElement>(null);
   const compositeCanvasRef = useRef<HTMLCanvasElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
-  const topProcRef = useRef<WebGL2LayerProcessor | null>(null);
+  const procRef = useRef<WebGL2LayerProcessor | null>(null);
   const drawOnceRef = useRef<() => void>(() => {});
-  const [webglReady, setWebglReady] = useState(false);
   const [cardHeight, setCardHeight] = useState(382);
 
   useEffect(() => {
@@ -223,7 +274,7 @@ export function SplitResultPreview({
     return () => ro.disconnect();
   }, []);
 
-  const overlayStageScale = Math.max(0.25, cardHeight / 382);
+  const overlayStageScale = Math.max(0.2, cardHeight / 382);
 
   const localTime = primaryClip ? Math.max(0, currentTime - primaryClip.timelineStart) : currentTime;
   const hasLayerEffects = (primaryClip?.layerEffects?.length ?? 0) > 0;
@@ -239,14 +290,11 @@ export function SplitResultPreview({
       framerSettings,
       currentTime,
     };
-    if (!isPlaying) {
-      drawOnceRef.current();
-    }
-  }, [primaryClip, framerSettings, currentTime, isPlaying]);
+    drawOnceRef.current();
+  }, [primaryClip, framerSettings, currentTime]);
 
   useEffect(() => {
-    const topVid = topVideoRef.current;
-    const btmVid = bottomVideoRef.current;
+    const vid = sourceVideoRef.current;
     const srcTime = primaryClip
       ? (primaryClip.sourceStart || 0) + mapTimelineToSourceOffset(primaryClip, localTime)
       : currentTime;
@@ -254,101 +302,159 @@ export function SplitResultPreview({
     const rate = Math.max(0.1, Math.min(8.0, playbackRate * instSpeed));
     const seekThreshold = isPlaying ? 0.45 : 0.04;
 
-    if (topVid && Math.abs(topVid.currentTime - srcTime) > seekThreshold) topVid.currentTime = srcTime;
-    if (btmVid && Math.abs(btmVid.currentTime - srcTime) > seekThreshold) btmVid.currentTime = srcTime;
-
-    if (topVid) {
-      topVid.playbackRate = rate;
-      topVid.volume = Math.max(0, Math.min(1, volume / 100));
-    }
-    if (btmVid) btmVid.playbackRate = rate;
-
-    if (isPlaying) {
-      if (topVid?.paused) topVid.play().catch(() => {});
-      if (btmVid?.paused) btmVid.play().catch(() => {});
-    } else {
-      topVid?.pause();
-      btmVid?.pause();
+    if (vid) {
+      if (Math.abs(vid.currentTime - srcTime) > seekThreshold) {
+        vid.currentTime = srcTime;
+      }
+      vid.playbackRate = rate;
+      vid.volume = Math.max(0, Math.min(1, volume / 100));
+      if (isPlaying) {
+        if (vid.paused) vid.play().catch(() => {});
+      } else {
+        vid.pause();
+      }
     }
   }, [currentTime, localTime, primaryClip, isPlaying, playbackRate, volume]);
 
-  // WebGL2 color/mask pass over the composite split canvas when advanced effects are active
+  // Lazy WebGL2 processor (canvas is always mounted so ref is valid on first effect pass)
   useEffect(() => {
-    const c = compositeCanvasRef.current;
-    if (!c) return;
     const proc = new WebGL2LayerProcessor();
-    topProcRef.current = proc;
-    const ready = proc.isReady();
-    const raf = requestAnimationFrame(() => setWebglReady(ready));
+    procRef.current = proc.isReady() ? proc : null;
     return () => {
-      cancelAnimationFrame(raf);
       proc.dispose();
-      topProcRef.current = null;
+      procRef.current = null;
     };
   }, []);
 
+  const targetDims =
+    framerSettings.targetAspectRatio === '1:1'
+      ? { w: 720, h: 720, aspectClass: 'aspect-square' }
+      : framerSettings.targetAspectRatio === '4:5'
+        ? { w: 640, h: 800, aspectClass: 'aspect-[4/5]' }
+        : { w: 540, h: 960, aspectClass: 'aspect-[9/16]' };
+
   useEffect(() => {
     const outCanvas = compositeCanvasRef.current;
-    const proc = topProcRef.current;
-    if (!outCanvas || !proc || !proc.isReady()) return;
+    if (!outCanvas) return;
 
     let cancelled = false;
     let rafId = 0;
 
     const paint = () => {
       const { primaryClip: pClip, framerSettings: fs, currentTime: tNow } = splitRenderRef.current;
-      const grade = extractColorGradeValues(pClip?.effects, pClip?.lutId);
-      const topVid = topVideoRef.current;
-      if (topVid && topVid.readyState >= 2) {
-        const vw = topVid.videoWidth || 1280;
-        const vh = topVid.videoHeight || 720;
+      const vid = sourceVideoRef.current;
+      const ctx = outCanvas.getContext('2d');
+      if (!ctx || !vid || vid.readyState < 2) return;
+
+      const w = outCanvas.width;
+      const h = outCanvas.height;
+      ctx.fillStyle = '#09090b';
+      ctx.fillRect(0, 0, w, h);
+
+      const hasMask = Boolean(pClip?.mask && pClip.mask.type !== 'none');
+      const hasEffects =
+        (pClip?.effects?.length ?? 0) > 0 ||
+        Boolean(pClip?.lutId && pClip.lutId !== 'none') ||
+        (pClip?.layerEffects?.length ?? 0) > 0 ||
+        hasMask;
+
+      let sourceSurface: CanvasImageSource = vid;
+      let srcW = vid.videoWidth || 1280;
+      let srcH = vid.videoHeight || 720;
+
+      const proc = procRef.current;
+      if (hasEffects && proc && proc.isReady()) {
+        const grade = extractColorGradeValues(pClip?.effects, pClip?.lutId);
         proc.renderFrame(
-          topVid,
-          Math.min(1280, vw),
-          Math.min(720, vh),
+          vid,
+          Math.min(1280, srcW),
+          Math.min(720, srcH),
           grade,
           pClip?.mask,
           pClip?.layerEffects || [],
           tNow,
         );
-        const ctx = outCanvas.getContext('2d');
-        if (ctx) {
-          const w = outCanvas.width;
-          const h = outCanvas.height;
-          const topH = Math.round(fs.splitRatio * h);
-          const btmH = h - topH;
-          ctx.fillStyle = '#000000';
-          ctx.fillRect(0, 0, w, h);
+        sourceSurface = proc.canvas;
+        srcW = proc.canvas.width;
+        srcH = proc.canvas.height;
+      }
 
-          const pw = proc.canvas.width;
-          const ph = proc.canvas.height;
-          const tb = fs.topBox;
-          const bb = fs.bottomBox;
-          ctx.drawImage(
-            proc.canvas,
-            (tb.x / 100) * pw,
-            (tb.y / 100) * ph,
-            Math.max(1, (tb.width / 100) * pw),
-            Math.max(1, (tb.height / 100) * ph),
-            0,
-            0,
-            w,
-            topH,
-          );
-          ctx.drawImage(
-            proc.canvas,
-            (bb.x / 100) * pw,
-            (bb.y / 100) * ph,
-            Math.max(1, (bb.width / 100) * pw),
-            Math.max(1, (bb.height / 100) * ph),
-            0,
-            topH,
-            w,
-            btmH,
-          );
-          if (fs.dividerWidth > 0) {
-            ctx.fillStyle = fs.dividerColor || '#000000';
-            ctx.fillRect(0, topH - fs.dividerWidth / 2, w, fs.dividerWidth);
+      const { topSlot, bottomSlot } = getSlotRectsFromFramer(fs);
+
+      const drawSlot = (
+        cropBox: CropRegionRect,
+        slotPct: CropRegionRect,
+        rounded = false,
+      ) => {
+        const dstX = (slotPct.x / 100) * w;
+        const dstY = (slotPct.y / 100) * h;
+        const dstW = (slotPct.width / 100) * w;
+        const dstH = (slotPct.height / 100) * h;
+        const r = computeCropToSlotCoverRect(
+          srcW,
+          srcH,
+          cropBox,
+          dstX,
+          dstY,
+          dstW,
+          dstH,
+          'cover',
+        );
+        const pipStyle = resolvePipStyle(fs);
+        const rad = rounded ? computeCornerRadiusPx(dstW, dstH, pipStyle.radiusPct) : 0;
+        const glowBlur = rounded && pipStyle.neonGlow > 0 ? (pipStyle.neonGlow / 100) * 28 * (h / 960) : 0;
+
+        if (rounded && glowBlur > 0) {
+          ctx.save();
+          ctx.shadowColor = pipStyle.borderColor;
+          ctx.shadowBlur = glowBlur;
+          ctx.fillStyle = pipStyle.borderColor;
+          ctx.beginPath();
+          ctx.roundRect(dstX, dstY, dstW, dstH, rad);
+          ctx.fill();
+          ctx.restore();
+        }
+
+        ctx.save();
+        if (rounded && rad > 0) {
+          ctx.beginPath();
+          ctx.roundRect(dstX, dstY, dstW, dstH, rad);
+          ctx.clip();
+        }
+        ctx.drawImage(sourceSurface, r.sx, r.sy, r.sw, r.sh, r.dx, r.dy, r.dw, r.dh);
+        ctx.restore();
+        if (rounded && (pipStyle.borderWidth > 0 || glowBlur > 0)) {
+          const strokeW = Math.max(pipStyle.borderWidth > 0 ? 1 : 0, pipStyle.borderWidth * (h / 720));
+          ctx.save();
+          ctx.strokeStyle = pipStyle.borderColor;
+          ctx.lineWidth = Math.max(1.5, strokeW);
+          if (glowBlur > 0) {
+            ctx.shadowColor = pipStyle.borderColor;
+            ctx.shadowBlur = glowBlur;
+          }
+          ctx.beginPath();
+          ctx.roundRect(dstX, dstY, dstW, dstH, rad);
+          ctx.stroke();
+          ctx.restore();
+        }
+      };
+
+      if (fs.layout === 'pip' && bottomSlot) {
+        drawSlot(fs.bottomBox, bottomSlot, false);
+        drawSlot(fs.topBox, topSlot, true);
+      } else {
+        if (bottomSlot) {
+          drawSlot(fs.bottomBox, bottomSlot, false);
+        }
+        drawSlot(fs.topBox, topSlot, false);
+        if (bottomSlot && fs.dividerWidth > 0) {
+          ctx.fillStyle = fs.dividerColor || '#09090b';
+          if (fs.layout === 'horizontal_split') {
+            const splitX = (topSlot.width / 100) * w;
+            ctx.fillRect(splitX - fs.dividerWidth / 2, 0, fs.dividerWidth, h);
+          } else {
+            const splitY = (topSlot.height / 100) * h;
+            ctx.fillRect(0, splitY - fs.dividerWidth / 2, w, fs.dividerWidth);
           }
         }
       }
@@ -364,31 +470,30 @@ export function SplitResultPreview({
       }
     };
 
-    const topVid = topVideoRef.current;
-    topVid?.addEventListener('seeked', paint);
-    topVid?.addEventListener('loadeddata', paint);
+    const vid = sourceVideoRef.current;
+    vid?.addEventListener('seeked', paint);
+    vid?.addEventListener('loadeddata', paint);
+    vid?.addEventListener('canplay', paint);
     tick();
 
     return () => {
       cancelled = true;
       cancelAnimationFrame(rafId);
       drawOnceRef.current = () => {};
-      topVid?.removeEventListener('seeked', paint);
-      topVid?.removeEventListener('loadeddata', paint);
+      vid?.removeEventListener('seeked', paint);
+      vid?.removeEventListener('loadeddata', paint);
+      vid?.removeEventListener('canplay', paint);
     };
-  }, [primaryClip?.id, videoAsset.url, isPlaying, hasLayerEffects]);
+  }, [primaryClip?.id, videoAsset.url, isPlaying, hasLayerEffects, targetDims.w, targetDims.h]);
 
-  const topH = framerSettings.splitRatio * 100;
-  const bottomH = (1 - framerSettings.splitRatio) * 100;
-  const fallbackFilter = primaryClip ? buildCssFilter(primaryClip.effects, primaryClip.lutId) : 'none';
   const baseMotion = primaryClip ? evaluateClipMotion(primaryClip, localTime) : null;
 
   return (
-    <div className="w-full h-full flex items-center justify-center p-2">
+    <div className={`w-full h-full flex items-center justify-center ${compact ? 'p-1' : 'p-2'}`}>
       <div
         ref={cardRef}
         onClick={() => onSelectClip?.(primaryClip?.id ?? null)}
-        className="h-full aspect-[9/16] bg-black rounded-xl overflow-hidden shadow-2xl border-2 border-zinc-800 flex flex-col relative"
+        className={`h-full ${targetDims.aspectClass} max-w-full bg-zinc-950 rounded-xl overflow-hidden shadow-2xl border border-zinc-800 flex flex-col relative`}
         style={
           baseMotion
             ? {
@@ -399,63 +504,21 @@ export function SplitResultPreview({
         }
       >
         <video
-          ref={topVideoRef}
-          src={videoAsset.url}
+          ref={sourceVideoRef}
+          src={videoAsset.useProxyForPreview && videoAsset.proxyUrl ? videoAsset.proxyUrl : videoAsset.url}
           muted={isMuted || volume === 0}
           playsInline
           crossOrigin="anonymous"
           preload="auto"
-          className={webglReady ? 'absolute inset-0 w-full h-full opacity-0 pointer-events-none' : 'absolute max-w-none pointer-events-none'}
-          style={
-            !webglReady
-              ? {
-                  width: `${(100 / Math.max(10, framerSettings.topBox.width)) * 100}%`,
-                  height: `${(100 / Math.max(10, framerSettings.topBox.height)) * 100}%`,
-                  left: `-${(framerSettings.topBox.x / Math.max(10, framerSettings.topBox.width)) * 100}%`,
-                  top: `-${(framerSettings.topBox.y / Math.max(10, framerSettings.topBox.height)) * 100}%`,
-                  filter: fallbackFilter,
-                }
-              : undefined
-          }
+          className="absolute w-px h-px opacity-0 pointer-events-none"
         />
 
-        {webglReady ? (
-          <canvas
-            ref={compositeCanvasRef}
-            width={405}
-            height={720}
-            className="w-full h-full object-cover pointer-events-none"
-          />
-        ) : (
-          <>
-            <div className="relative overflow-hidden w-full" style={{ height: `${topH}%` }} />
-            <div
-              className="w-full z-10 shrink-0"
-              style={{
-                height: `${framerSettings.dividerWidth}px`,
-                backgroundColor: framerSettings.dividerColor,
-              }}
-            />
-            <div className="relative overflow-hidden w-full" style={{ height: `${bottomH}%` }}>
-              <video
-                ref={bottomVideoRef}
-                src={videoAsset.url}
-                muted={true}
-                playsInline
-                preload="auto"
-                className="absolute max-w-none pointer-events-none"
-                style={{
-                  width: `${(100 / Math.max(10, framerSettings.bottomBox.width)) * 100}%`,
-                  height: `${(100 / Math.max(10, framerSettings.bottomBox.height)) * 100}%`,
-                  left: `-${(framerSettings.bottomBox.x / Math.max(10, framerSettings.bottomBox.width)) * 100}%`,
-                  top: `-${(framerSettings.bottomBox.y / Math.max(10, framerSettings.bottomBox.height)) * 100}%`,
-                  objectFit: 'fill',
-                  filter: fallbackFilter,
-                }}
-              />
-            </div>
-          </>
-        )}
+        <canvas
+          ref={compositeCanvasRef}
+          width={targetDims.w}
+          height={targetDims.h}
+          className="w-full h-full object-contain pointer-events-none"
+        />
 
         {/* Active Stickers, Image Overlays & Rich Text rendered inside resolution-locked 9:16 stage */}
         <div

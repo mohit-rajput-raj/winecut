@@ -1,15 +1,15 @@
 import type { Metadata } from 'next';
-import { StudioApp } from '../../components/studio/StudioApp';
+import { DesktopOnlyGate } from '../../components/studio/DesktopOnlyGate';
 
 export const metadata: Metadata = {
-  title: 'Web Studio',
+  title: 'Winecut Desktop App',
   description:
-    'Edit multi-track video timelines, frame 9:16 dual-speaker splits, and export MP4 files in your browser.',
+    'Winecut editing runs natively inside the desktop application. Download the installer for Windows, macOS, or Linux.',
   alternates: {
-    canonical: '/studio',
+    canonical: '/download',
   },
 };
 
 export default function StudioPage() {
-  return <StudioApp />;
+  return <DesktopOnlyGate />;
 }

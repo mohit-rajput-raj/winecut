@@ -24,7 +24,13 @@ export const DEFAULT_FRAMER_SETTINGS: FramerSettings = {
   dividerWidth: 2,
   dividerColor: '#000000',
   splitRatio: 0.5,
-  viewMode: 'framing_crop',
+  viewMode: 'live_dual',
+  pipPosition: 'top-right',
+  pipSize: 34,
+  pipRadius: 18,
+  pipBorderWidth: 3,
+  pipBorderColor: '#ffffff',
+  pipNeonGlow: 0,
 };
 
 export const INITIAL_MEDIA_LIBRARY: MediaAsset[] = [];

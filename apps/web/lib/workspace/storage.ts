@@ -1,533 +1,765 @@
-'use client';
+import type {
+  AppSettings,
+  DirectoryHealth,
+  EditorProject,
+  MediaAsset,
+  MediaStorageMode,
+  MediaType,
+  NativeMediaImportResult,
+  PixabayKeyStatus,
+  ProjectBackupInfo,
+  StockMediaCategory,
+  StockSearchResponse,
+  StorageBootstrapStatus,
+  StorageMigrationResult,
+  VerifiedAssetStatus,
+} from '../editor/types';
 
-import { invoke } from '@tauri-apps/api/core';
-import { AppSettings, EditorProject } from '../editor/types';
+type TauriInvokeFn = <T = unknown>(
+  cmd: string,
+  args?: Record<string, unknown>,
+  options?: { headers?: Record<string, string> }
+) => Promise<T>;
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
-  cachePath: 'D:\\Editor\\cache',
-  downloadsPath: 'D:\\Editor\\downloads',
-  defaultResolution: '720p',
+  dataRootPath: '',
+  projectsPath: '',
+  mediaPath: '',
+  stockMediaPath: '',
+  proxiesPath: '',
+  thumbnailsPath: '',
+  waveformsPath: '',
+  cachePath: '',
+  downloadsPath: '',
+  presetsPath: '',
+  pluginsPath: '',
+  backupsPath: '',
+  defaultImportMode: 'referenced',
+  setupCompleted: false,
+  defaultResolution: '1080p',
   defaultFps: 30,
   hardwareAcceleration: 'auto',
-  autoSaveIntervalMs: 1200,
+  autoSaveIntervalMs: 15000,
   geminiApiKey: '',
   geminiModel: 'gemini-2.5-flash',
   autoCaptionEngine: 'whisper-local',
   authUser: {
     isSignedIn: false,
-    name: 'Local Creator',
-    email: 'creator@winecut.local',
+    name: 'Local Studio User',
+    email: 'local@winecut.desktop',
     plan: 'Studio Free',
     provider: 'guest',
   },
 };
 
-const LOCAL_SETTINGS_KEY = 'cinecraft_app_settings_v2';
-const LOCAL_PROJECTS_KEY = 'cinecraft_projects_v2';
-const IDB_NAME = 'CineCraftMediaCacheDB';
-const IDB_STORE = 'media_blobs';
-
 export function isTauriRuntime(): boolean {
   if (typeof window === 'undefined') return false;
-  return Boolean(
+  return (
     '__TAURI_INTERNALS__' in window ||
-    '__TAURI__' in window
+    '__TAURI__' in window ||
+    Boolean((window as unknown as { __TAURI_IPC__?: unknown }).__TAURI_IPC__)
   );
 }
 
-function encodePathHex(filePath: string): string {
-  const bytes = new TextEncoder().encode(filePath);
-  return Array.from(bytes)
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('');
+async function getInvoke(): Promise<TauriInvokeFn> {
+  if (!isTauriRuntime()) {
+    throw new Error('This action requires the Winecut Native Desktop Application.');
+  }
+  const mod = await import('@tauri-apps/api/core');
+  return mod.invoke as unknown as TauriInvokeFn;
 }
 
 export function normalizeJoin(base: string, ...parts: string[]): string {
-  const cleanBase = (base || '').replace(/[\\/]+$/, '');
-  const sep = cleanBase.includes('\\') || /^[A-Za-z]:/.test(cleanBase) ? '\\' : '/';
-  const cleanParts = parts.map((p) => p.replace(/^[\\/]+|[\\/]+$/g, '')).filter(Boolean);
-  return [cleanBase, ...cleanParts].join(sep);
+  const sep = base.includes('\\') ? '\\' : '/';
+  const cleanedBase = base.replace(/[\\/]+$/, '');
+  const cleanedParts = parts.map((p) => p.replace(/^[\\/]+|[\\/]+$/g, '')).filter(Boolean);
+  return [cleanedBase, ...cleanedParts].join(sep);
 }
 
-// ---------- IndexedDB Browser Fallback for Media Caching ----------
-function openMediaIDB(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    if (typeof indexedDB === 'undefined') {
-      reject(new Error('IndexedDB not available'));
-      return;
-    }
-    const req = indexedDB.open(IDB_NAME, 1);
-    req.onupgradeneeded = () => {
-      const db = req.result;
-      if (!db.objectStoreNames.contains(IDB_STORE)) {
-        db.createObjectStore(IDB_STORE);
-      }
-    };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
-  });
+export function formatStorageBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  const i = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024)));
+  const val = bytes / Math.pow(1024, i);
+  return `${val.toFixed(i === 0 ? 0 : val >= 100 ? 0 : 1)} ${units[i]}`;
 }
 
-async function idbPutBlob(key: string, blob: Blob): Promise<void> {
-  try {
-    const db = await openMediaIDB();
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(IDB_STORE, 'readwrite');
-      tx.objectStore(IDB_STORE).put(blob, key);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-    });
-  } catch {
-    // Ignore IDB errors silently
+export function encodePathHex(path: string): string {
+  const bytes = new TextEncoder().encode(path);
+  let hex = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    hex += bytes[i]!.toString(16).padStart(2, '0');
   }
+  return hex;
 }
 
-async function idbGetBlob(key: string): Promise<Blob | null> {
-  try {
-    const db = await openMediaIDB();
-    return await new Promise<Blob | null>((resolve) => {
-      const tx = db.transaction(IDB_STORE, 'readonly');
-      const req = tx.objectStore(IDB_STORE).get(key);
-      req.onsuccess = () => resolve((req.result as Blob) || null);
-      req.onerror = () => resolve(null);
-    });
-  } catch {
-    return null;
-  }
-}
-
-async function idbDeleteBlob(key: string): Promise<void> {
-  try {
-    const db = await openMediaIDB();
-    await new Promise<void>((resolve) => {
-      const tx = db.transaction(IDB_STORE, 'readwrite');
-      tx.objectStore(IDB_STORE).delete(key);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
-    });
-  } catch {
-    // ignore
-  }
-}
-
-// ---------- Settings Persistence ----------
-export async function loadAppSettings(): Promise<AppSettings> {
-  let settings = { ...DEFAULT_APP_SETTINGS };
-  let hasStoredLocal = false;
-
-  if (typeof window !== 'undefined') {
-    try {
-      const raw = localStorage.getItem(LOCAL_SETTINGS_KEY);
-      if (raw) {
-        hasStoredLocal = true;
-        const parsed = JSON.parse(raw);
-        settings = {
-          ...DEFAULT_APP_SETTINGS,
-          ...parsed,
-          authUser: { ...DEFAULT_APP_SETTINGS.authUser, ...(parsed.authUser || {}) },
-        };
-      }
-    } catch {}
-  }
-
-  if (isTauriRuntime()) {
-    try {
-      const osPaths = await invoke<{ cachePath: string; downloadsPath: string }>('get_default_app_paths');
-      const isMacOrLinux = typeof navigator !== 'undefined' && /Mac|Linux|X11/i.test(navigator.platform || navigator.userAgent);
-      if (!hasStoredLocal || (isMacOrLinux && settings.cachePath.startsWith('D:\\'))) {
-        settings.cachePath = osPaths.cachePath;
-        settings.downloadsPath = osPaths.downloadsPath;
-      }
-    } catch {}
-
-    try {
-      const settingsFile = normalizeJoin(settings.cachePath, 'settings.json');
-      const diskRaw = await invoke<string>('read_text_file', { path: settingsFile });
-      if (diskRaw) {
-        const parsed = JSON.parse(diskRaw);
-        settings = {
-          ...DEFAULT_APP_SETTINGS,
-          ...parsed,
-          authUser: { ...DEFAULT_APP_SETTINGS.authUser, ...(parsed.authUser || {}) },
-        };
-        localStorage.setItem(LOCAL_SETTINGS_KEY, JSON.stringify(settings));
-      }
-    } catch {
-      // First run: persist OS-appropriate defaults to cachePath/settings.json
-      await saveAppSettings(settings).catch(() => {});
-    }
-  }
-
-  return settings;
-}
-
-export async function saveAppSettings(settings: AppSettings): Promise<void> {
-  if (typeof window !== 'undefined') {
-    localStorage.setItem(LOCAL_SETTINGS_KEY, JSON.stringify(settings));
-  }
-
-  if (isTauriRuntime()) {
-    try {
-      await invoke('ensure_directory', { path: settings.cachePath });
-      await invoke('ensure_directory', { path: settings.downloadsPath });
-      await invoke('ensure_directory', { path: normalizeJoin(settings.cachePath, 'projects') });
-      await invoke('ensure_directory', { path: normalizeJoin(settings.cachePath, 'media') });
-
-      const settingsFile = normalizeJoin(settings.cachePath, 'settings.json');
-      await invoke('write_text_file', {
-        path: settingsFile,
-        content: JSON.stringify(settings, null, 2),
-      });
-    } catch (err) {
-      console.warn('Failed to write settings to disk:', err);
-    }
-  }
-}
-
-// ---------- Binary Writing via Tauri Raw IPC ----------
-export async function writeBinaryToDisk(targetPath: string, blobOrBytes: Blob | Uint8Array): Promise<string> {
-  const uint8 =
-    blobOrBytes instanceof Uint8Array
-      ? blobOrBytes
-      : new Uint8Array(await blobOrBytes.arrayBuffer());
-
-  try {
-    const saved = await invoke<string>('save_raw_binary_file', uint8, {
+export async function writeBinaryToDisk(targetPath: string, bytes: Uint8Array): Promise<string> {
+  const invoke = await getInvoke();
+  const payload =
+    bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+      ? (bytes.buffer as ArrayBuffer)
+      : bytes.slice().buffer;
+  return invoke<string>(
+    'save_raw_binary_file',
+    payload as unknown as Record<string, unknown>,
+    {
       headers: {
         'x-path-hex': encodePathHex(targetPath),
       },
-    });
-    return saved || targetPath;
-  } catch (rawErr) {
-    console.warn('Raw binary IPC failed, falling back to standard save_video_file:', rawErr);
-    const arr = Array.from(uint8);
-    const saved = await invoke<string>('save_video_file', {
-      path: targetPath,
-      data: arr,
-    });
-    return saved || targetPath;
-  }
+    }
+  );
 }
 
-// ---------- Media Cache Persistence (D:\Editor\cache\media\<projectId>\...) ----------
-export async function cacheMediaFile(
-  cachePath: string,
-  projectId: string,
-  assetId: string,
-  fileName: string,
-  blob: Blob
-): Promise<string | undefined> {
-  // Always persist in IndexedDB as quick local cache fallback
-  await idbPutBlob(assetId, blob);
-
+export async function getDefaultAppPaths(): Promise<{
+  dataRoot?: string;
+  cachePath: string;
+  downloadsPath: string;
+  separator: string;
+}> {
   if (isTauriRuntime()) {
     try {
-      const safeName = fileName.replace(/[^a-zA-Z0-9._-]/g, '_');
-      const mediaPath = normalizeJoin(cachePath, 'media', projectId, `${assetId}_${safeName}`);
-      await writeBinaryToDisk(mediaPath, blob);
-      return mediaPath;
-    } catch (err) {
-      console.warn('Failed to cache media asset to disk:', err);
-    }
-  }
-  return undefined;
-}
-
-export async function rehydrateProjectMedia(project: EditorProject): Promise<EditorProject> {
-  if (!project.mediaLibrary || project.mediaLibrary.length === 0) {
-    return project;
-  }
-
-  const hydratedAssets = await Promise.all(
-    project.mediaLibrary.map(async (asset) => {
-      // Try Tauri disk cache first if cachedFilePath exists
-      if (isTauriRuntime() && asset.cachedFilePath) {
-        try {
-          const responseBytes = await invoke<ArrayBuffer>('read_raw_binary_file', {
-            path: asset.cachedFilePath,
-          });
-          if (responseBytes && (responseBytes as ArrayBuffer).byteLength > 0) {
-            const mime =
-              asset.mimeType ||
-              (asset.type === 'video'
-                ? 'video/mp4'
-                : asset.type === 'audio'
-                ? 'audio/mpeg'
-                : 'image/png');
-            const blob = new Blob([responseBytes], { type: mime });
-            const freshUrl = URL.createObjectURL(blob);
-            return {
-              ...asset,
-              url: freshUrl,
-              thumbnailUrl: asset.type === 'image' ? freshUrl : asset.thumbnailUrl,
-            };
-          }
-        } catch (err) {
-          console.warn(`Disk cache read failed for ${asset.cachedFilePath}, trying IDB:`, err);
-        }
-      }
-
-      // Fallback to IndexedDB cache
-      const idbBlob = await idbGetBlob(asset.id);
-      if (idbBlob) {
-        const freshUrl = URL.createObjectURL(idbBlob);
-        return {
-          ...asset,
-          url: freshUrl,
-          thumbnailUrl: asset.type === 'image' ? freshUrl : asset.thumbnailUrl,
-        };
-      }
-
-      return asset;
-    })
-  );
-
-  return {
-    ...project,
-    mediaLibrary: hydratedAssets,
-  };
-}
-
-// ---------- Single JSON Project Persistence ----------
-function serializeProjectForDisk(project: EditorProject): EditorProject {
-  // Keep every clip, track, adjustment, transform, effect, framerSettings, and cachedFilePath!
-  // Note: Do not strip anything except ephemeral object blob URLs aren't valid across restarts;
-  // rehydrateProjectMedia restores fresh blob URLs from cachedFilePath / IDB cleanly.
-  return {
-    ...project,
-    updatedAt: new Date().toISOString(),
-  };
-}
-
-export async function saveProjectJson(cachePath: string, project: EditorProject): Promise<void> {
-  const snapshot = serializeProjectForDisk(project);
-  const jsonText = JSON.stringify(snapshot, null, 2);
-
-  // Update localStorage cache list
-  if (typeof window !== 'undefined') {
-    try {
-      const raw = localStorage.getItem(LOCAL_PROJECTS_KEY);
-      const map: Record<string, EditorProject> = raw ? JSON.parse(raw) : {};
-      map[snapshot.id] = snapshot;
-      localStorage.setItem(LOCAL_PROJECTS_KEY, JSON.stringify(map));
+      const invoke = await getInvoke();
+      const res = await invoke<{
+        dataRoot?: string;
+        cachePath: string;
+        downloadsPath: string;
+        separator: string;
+      }>('get_default_app_paths');
+      if (res && res.cachePath && res.downloadsPath) return res;
     } catch {
-      // Storage quota warning: trim inline thumbnails if localStorage exceeds 5MB
-      try {
-        const raw = localStorage.getItem(LOCAL_PROJECTS_KEY);
-        const map: Record<string, EditorProject> = raw ? JSON.parse(raw) : {};
-        map[snapshot.id] = {
-          ...snapshot,
-          mediaLibrary: snapshot.mediaLibrary.map((a) => ({ ...a, thumbnailUrl: undefined })),
-        };
-        localStorage.setItem(LOCAL_PROJECTS_KEY, JSON.stringify(map));
-      } catch {}
+      // Fallback safely
     }
   }
-
-  // Persist to D:\Editor\cache\projects\<projectId>.json in Tauri desktop
-  if (isTauriRuntime()) {
-    try {
-      const jsonPath = normalizeJoin(cachePath, 'projects', `${snapshot.id}.json`);
-      await invoke('write_text_file', {
-        path: jsonPath,
-        content: jsonText,
-      });
-    } catch (err) {
-      console.error('Failed to save project JSON to disk:', err);
-    }
-  }
+  return {
+    dataRoot: '',
+    cachePath: '',
+    downloadsPath: '',
+    separator: '/',
+  };
 }
 
-export async function loadAllSavedProjects(cachePath: string): Promise<EditorProject[]> {
-  const byId = new Map<string, EditorProject>();
-
-  if (typeof window !== 'undefined') {
-    try {
-      const raw = localStorage.getItem(LOCAL_PROJECTS_KEY);
-      if (raw) {
-        const map: Record<string, EditorProject> = JSON.parse(raw);
-        for (const p of Object.values(map)) {
-          if (p?.id) byId.set(p.id, p);
-        }
-      }
-    } catch {}
-  }
-
-  if (isTauriRuntime()) {
-    try {
-      const jsonStrings = await invoke<string[]>('list_cached_projects', {
-        cacheDir: cachePath,
-      });
-      for (const str of jsonStrings) {
-        try {
-          const parsed = JSON.parse(str) as EditorProject;
-          if (parsed?.id) {
-            const existing = byId.get(parsed.id);
-            if (!existing || new Date(parsed.updatedAt).getTime() >= new Date(existing.updatedAt).getTime()) {
-              byId.set(parsed.id, parsed);
-            }
-          }
-        } catch {}
-      }
-    } catch (err) {
-      console.warn('Could not list cached projects from disk:', err);
-    }
-  }
-
-  return Array.from(byId.values()).sort(
-    (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
-  );
+export async function getStorageBootstrap(): Promise<StorageBootstrapStatus> {
+  const invoke = await getInvoke();
+  return invoke<StorageBootstrapStatus>('get_storage_bootstrap');
 }
 
-export async function deleteSavedProject(cachePath: string, project: EditorProject): Promise<void> {
-  for (const asset of project.mediaLibrary || []) {
-    await idbDeleteBlob(asset.id);
-  }
-
-  if (typeof window !== 'undefined') {
-    try {
-      const raw = localStorage.getItem(LOCAL_PROJECTS_KEY);
-      if (raw) {
-        const map: Record<string, EditorProject> = JSON.parse(raw);
-        delete map[project.id];
-        localStorage.setItem(LOCAL_PROJECTS_KEY, JSON.stringify(map));
-      }
-    } catch {}
-  }
-
-  if (isTauriRuntime()) {
-    try {
-      await invoke('delete_cached_project', {
-        cacheDir: cachePath,
-        projectId: project.id,
-      });
-    } catch (err) {
-      console.warn('Failed to delete project from disk cache:', err);
-    }
-  }
+export async function inspectDirectoryHealth(path: string): Promise<DirectoryHealth> {
+  const invoke = await getInvoke();
+  return invoke<DirectoryHealth>('inspect_directory_health', { path });
 }
 
-// ---------- Export File Saving + FFmpeg Pipeline ----------
-export interface ExportSaveResult {
-  savedPath: string;
-  savedToDisk: boolean;
-  usedFfmpeg: boolean;
-  ffmpegCommand: string;
-  ffmpegError?: string;
+export async function initializeApplicationDataDir(
+  rootPath: string
+): Promise<StorageBootstrapStatus> {
+  const invoke = await getInvoke();
+  return invoke<StorageBootstrapStatus>('initialize_application_data_dir', {
+    rootPath,
+  });
 }
 
-export async function saveExportedVideoToDisk({
-  fullSavePath,
-  saveFolderPath,
-  renderedBlob,
-  mimeType,
-  fps,
-  passthroughIfMp4 = true,
-}: {
-  fullSavePath: string;
-  saveFolderPath: string;
-  renderedBlob: Blob;
-  mimeType: string;
-  fps: number;
-  passthroughIfMp4?: boolean;
-}): Promise<ExportSaveResult> {
-  const isMp4Source = mimeType.toLowerCase().includes('mp4');
-  const tempExt = isMp4Source ? 'mp4' : 'webm';
-  const tempFileName = `__winecut_temp_${Date.now()}.${tempExt}`;
-  const tempPath = normalizeJoin(saveFolderPath, tempFileName);
+export async function selectDirectoryDialog(options?: {
+  title?: string;
+  defaultPath?: string;
+  saveAsExportDir?: boolean;
+  saveAsStockDir?: boolean;
+}): Promise<string | null> {
+  const invoke = await getInvoke();
+  return invoke<string | null>('select_directory_dialog', {
+    title: options?.title ?? null,
+    defaultPath: options?.defaultPath ?? null,
+    saveAsExportDir: options?.saveAsExportDir ?? false,
+    saveAsStockDir: options?.saveAsStockDir ?? false,
+  });
+}
 
-  const cmdPreview =
-    isMp4Source && passthroughIfMp4
-      ? `ffmpeg -y -i "${tempPath}" -c copy -movflags +faststart "${fullSavePath}"`
-      : `ffmpeg -y -i "${tempPath}" -c:v libx264 -profile:v high -pix_fmt yuv420p -preset medium -crf 17 -r ${fps} -fps_mode cfr -colorspace bt709 -color_primaries bt709 -color_trc bt709 -c:a aac -b:a 256k -movflags +faststart "${fullSavePath}"`;
+export async function resetStockMediaDirToDefault(): Promise<string> {
+  const invoke = await getInvoke();
+  return invoke<string>('reset_stock_media_dir_to_default');
+}
+
+export async function readManagedTextFile(path: string): Promise<string> {
+  const invoke = await getInvoke();
+  return invoke<string>('read_text_file', { path });
+}
+
+export async function writeManagedTextFile(path: string, content: string): Promise<void> {
+  const invoke = await getInvoke();
+  await invoke('write_text_file', { path, content });
+}
+
+export async function saveEncryptedPixabayKey(apiKey: string): Promise<PixabayKeyStatus> {
+  const invoke = await getInvoke();
+  return invoke<PixabayKeyStatus>('save_encrypted_pixabay_key', { apiKey });
+}
+
+export async function getPixabayKeyStatus(): Promise<PixabayKeyStatus> {
+  const invoke = await getInvoke();
+  return invoke<PixabayKeyStatus>('get_pixabay_key_status');
+}
+
+export async function deletePixabayKey(): Promise<void> {
+  const invoke = await getInvoke();
+  await invoke('delete_pixabay_key');
+}
+
+export async function searchPixabayStock(params: {
+  category: StockMediaCategory;
+  query: string;
+  page?: number;
+  perPage?: number;
+}): Promise<StockSearchResponse> {
+  const invoke = await getInvoke();
+  return invoke<StockSearchResponse>('search_pixabay_stock', {
+    category: params.category,
+    query: params.query,
+    page: params.page ?? 1,
+    perPage: params.perPage ?? 5,
+  });
+}
+
+export async function downloadStockMediaToProject(params: {
+  itemId: string;
+  title: string;
+  downloadUrl: string;
+  mediaType: MediaType;
+  fileExt?: string;
+}): Promise<NativeMediaImportResult> {
+  const invoke = await getInvoke();
+  return invoke<NativeMediaImportResult>('download_stock_media_to_project', {
+    itemId: params.itemId,
+    title: params.title,
+    downloadUrl: params.downloadUrl,
+    mediaType: params.mediaType,
+    fileExt: params.fileExt ?? null,
+  });
+}
+
+export function nativeResultToMediaAsset(res: NativeMediaImportResult): MediaAsset {
+  return {
+    id: res.assetId,
+    name: res.name,
+    type: res.hasVideo ? 'video' : res.hasAudio && res.width === 0 ? 'audio' : 'image',
+    url: res.streamUrl,
+    thumbnailUrl: res.thumbnailStreamUrl || undefined,
+    duration: res.duration || 5,
+    width: res.width || undefined,
+    height: res.height || undefined,
+    fps: res.fps || undefined,
+    hasAudio: res.hasAudio,
+    audioChannels: res.audioChannels,
+    audioSampleRate: res.audioSampleRate,
+    pixFmt: res.pixFmt || undefined,
+    fileSizeBytes: res.fileSizeBytes,
+    fileSize: formatStorageBytes(res.fileSizeBytes),
+    lastModifiedMs: res.lastModifiedMs,
+    originalPath: res.originalPath,
+    managedPath: res.managedPath || undefined,
+    storageMode: res.storageMode,
+    cachedFilePath: res.activePath,
+    thumbnailPath: res.thumbnailPath || undefined,
+    waveformPath: res.waveformPath || undefined,
+    waveformPeaks: res.waveformPeaks || undefined,
+    missing: false,
+  };
+}
+
+export async function selectMediaFilesDialog(options?: {
+  multiple?: boolean;
+  mediaFilter?: MediaType;
+}): Promise<string[]> {
+  const invoke = await getInvoke();
+  return invoke<string[]>('select_media_files_dialog', {
+    multiple: options?.multiple ?? true,
+    mediaFilter: options?.mediaFilter ?? null,
+  });
+}
+
+export async function migrateApplicationDataDir(
+  newRoot: string,
+  removeSourceManaged = false
+): Promise<StorageMigrationResult> {
+  const invoke = await getInvoke();
+  return invoke<StorageMigrationResult>('migrate_application_data_dir', {
+    newRoot,
+    removeSourceManaged,
+  });
+}
+
+export async function loadAppSettings(): Promise<AppSettings> {
+  const defaults = await getDefaultAppPaths();
+  const base: AppSettings = {
+    ...DEFAULT_APP_SETTINGS,
+    dataRootPath: defaults.dataRoot || '',
+    projectsPath: defaults.dataRoot ? normalizeJoin(defaults.dataRoot, 'Projects') : '',
+    mediaPath: defaults.dataRoot ? normalizeJoin(defaults.dataRoot, 'Media') : '',
+    stockMediaPath: defaults.dataRoot
+      ? normalizeJoin(defaults.dataRoot, 'Media', 'Stock')
+      : '',
+    proxiesPath: defaults.dataRoot ? normalizeJoin(defaults.dataRoot, 'Proxies') : '',
+    thumbnailsPath: defaults.dataRoot ? normalizeJoin(defaults.dataRoot, 'Thumbnails') : '',
+    waveformsPath: defaults.dataRoot ? normalizeJoin(defaults.dataRoot, 'Waveforms') : '',
+    cachePath: defaults.cachePath,
+    downloadsPath: defaults.downloadsPath,
+    presetsPath: defaults.dataRoot ? normalizeJoin(defaults.dataRoot, 'Presets') : '',
+    pluginsPath: defaults.dataRoot ? normalizeJoin(defaults.dataRoot, 'Plugins') : '',
+    backupsPath: defaults.dataRoot ? normalizeJoin(defaults.dataRoot, 'Backups') : '',
+  };
 
   if (!isTauriRuntime()) {
+    return base;
+  }
+
+  try {
+    const bootstrap = await getStorageBootstrap();
+    if (bootstrap.paths) {
+      base.setupCompleted = bootstrap.setupCompleted;
+      base.dataRootPath = bootstrap.paths.dataRoot;
+      base.projectsPath = bootstrap.paths.projectsDir;
+      base.mediaPath = bootstrap.paths.mediaDir;
+      base.stockMediaPath =
+        bootstrap.paths.stockMediaDir || normalizeJoin(bootstrap.paths.mediaDir, 'Stock');
+      base.proxiesPath = bootstrap.paths.proxiesDir;
+      base.thumbnailsPath = bootstrap.paths.thumbnailsDir;
+      base.waveformsPath = bootstrap.paths.waveformsDir;
+      base.cachePath = bootstrap.paths.cacheDir;
+      base.downloadsPath = defaults.downloadsPath || bootstrap.paths.exportsDir;
+      base.presetsPath = bootstrap.paths.presetsDir;
+      base.pluginsPath = bootstrap.paths.pluginsDir;
+      base.backupsPath = bootstrap.paths.backupsDir;
+
+      const settingsFile = normalizeJoin(bootstrap.paths.cacheDir, 'app_settings.json');
+      try {
+        const invoke = await getInvoke();
+        const raw = await invoke<string>('read_text_file', { path: settingsFile });
+        const saved = JSON.parse(raw) as Partial<AppSettings>;
+        return {
+          ...base,
+          ...saved,
+          authUser: {
+            ...base.authUser,
+            ...(saved.authUser || {}),
+          },
+          // Always bind managed paths cleanly to active ApplicationData root
+          dataRootPath: bootstrap.paths.dataRoot,
+          projectsPath: bootstrap.paths.projectsDir,
+          mediaPath: bootstrap.paths.mediaDir,
+          stockMediaPath:
+            bootstrap.paths.stockMediaDir ||
+            saved.stockMediaPath ||
+            normalizeJoin(bootstrap.paths.mediaDir, 'Stock'),
+          proxiesPath: bootstrap.paths.proxiesDir,
+          thumbnailsPath: bootstrap.paths.thumbnailsDir,
+          waveformsPath: bootstrap.paths.waveformsDir,
+          cachePath: bootstrap.paths.cacheDir,
+          presetsPath: bootstrap.paths.presetsDir,
+          pluginsPath: bootstrap.paths.pluginsDir,
+          backupsPath: bootstrap.paths.backupsDir,
+          downloadsPath: saved.downloadsPath || defaults.downloadsPath || bootstrap.paths.exportsDir,
+          setupCompleted: bootstrap.setupCompleted,
+        };
+      } catch {
+        return base;
+      }
+    }
+  } catch {
+    // Bootstrap not initialized yet
+  }
+
+  return base;
+}
+
+export async function saveAppSettings(settings: AppSettings): Promise<void> {
+  if (!isTauriRuntime() || !settings.cachePath) return;
+  const invoke = await getInvoke();
+  const settingsFile = normalizeJoin(settings.cachePath, 'app_settings.json');
+  await invoke('write_text_file', {
+    path: settingsFile,
+    content: JSON.stringify(settings, null, 2),
+  });
+}
+
+export async function importMediaAssetNative(params: {
+  sourcePath: string;
+  projectId: string;
+  assetId: string;
+  kind: MediaType;
+  importMode?: MediaStorageMode;
+}): Promise<NativeMediaImportResult> {
+  const invoke = await getInvoke();
+  return invoke<NativeMediaImportResult>('import_media_asset_native', {
+    sourcePath: params.sourcePath,
+    projectId: params.projectId,
+    assetId: params.assetId,
+    kind: params.kind,
+    importMode: params.importMode ?? 'referenced',
+  });
+}
+
+export async function unregisterMediaAssetNative(assetId: string): Promise<void> {
+  if (!isTauriRuntime()) return;
+  const invoke = await getInvoke();
+  await invoke('unregister_media_asset', { assetId }).catch(() => {});
+}
+
+export async function verifyAndRegisterProjectAssets(
+  assets: MediaAsset[]
+): Promise<VerifiedAssetStatus[]> {
+  const invoke = await getInvoke();
+  const inputs = assets.map((a) => ({
+    assetId: a.id,
+    name: a.name,
+    kind: a.type,
+    originalPath: a.originalPath ?? a.cachedFilePath ?? null,
+    managedPath: a.managedPath ?? null,
+    proxyPath: a.proxyPath ?? null,
+    thumbnailPath: a.thumbnailPath ?? null,
+    waveformPath: a.waveformPath ?? null,
+    expectedSizeBytes: a.fileSizeBytes ?? null,
+  }));
+  return invoke<VerifiedAssetStatus[]>('verify_and_register_project_assets', {
+    assets: inputs,
+  });
+}
+
+export async function relinkMissingAssetNative(params: {
+  assetId: string;
+  kind: MediaType;
+  newPath: string;
+}): Promise<NativeMediaImportResult> {
+  const invoke = await getInvoke();
+  return invoke<NativeMediaImportResult>('relink_missing_asset', {
+    assetId: params.assetId,
+    kind: params.kind,
+    newPath: params.newPath,
+  });
+}
+
+export async function scanFolderForRelinkNative(
+  searchDir: string,
+  missingAssets: Array<{ assetId: string; fileName: string; expectedSizeBytes?: number }>
+): Promise<Array<{ assetId: string; matchedPath: string }>> {
+  const invoke = await getInvoke();
+  return invoke<Array<{ assetId: string; matchedPath: string }>>('scan_folder_for_relink', {
+    searchDir,
+    missingAssets: missingAssets.map((m) => ({
+      assetId: m.assetId,
+      fileName: m.fileName,
+      expectedSizeBytes: m.expectedSizeBytes ?? null,
+    })),
+  });
+}
+
+export async function generateProxyMediaNative(
+  assetId: string,
+  sourcePath: string
+): Promise<{ proxyPath: string; proxyStreamUrl: string }> {
+  const invoke = await getInvoke();
+  return invoke<{ proxyPath: string; proxyStreamUrl: string }>('generate_proxy_media', {
+    assetId,
+    sourcePath,
+  });
+}
+
+function serializeProjectForDisk(project: EditorProject): EditorProject {
+  // Persist stable assetIds and OS filesystem paths only; strip ephemeral loopback tokens & blob URLs.
+  const sanitizedMediaLibrary: MediaAsset[] = (project.mediaLibrary || []).map((asset) => {
+    const activeDiskPath = asset.managedPath || asset.originalPath || asset.cachedFilePath;
     return {
-      savedPath: fullSavePath,
-      savedToDisk: false,
-      usedFfmpeg: false,
-      ffmpegCommand: cmdPreview,
-      ffmpegError: 'Not running in Tauri desktop runtime; downloaded via browser instead.',
+      id: asset.id,
+      name: asset.name,
+      type: asset.type,
+      url: '',
+      thumbnailUrl: '',
+      duration: asset.duration,
+      width: asset.width,
+      height: asset.height,
+      fps: asset.fps,
+      hasAudio: asset.hasAudio,
+      audioChannels: asset.audioChannels,
+      audioSampleRate: asset.audioSampleRate,
+      pixFmt: asset.pixFmt,
+      fileSize: asset.fileSize,
+      fileSizeBytes: asset.fileSizeBytes,
+      lastModifiedMs: asset.lastModifiedMs,
+      originalPath: asset.originalPath || asset.cachedFilePath,
+      managedPath: asset.managedPath,
+      storageMode: asset.storageMode || 'referenced',
+      cachedFilePath: activeDiskPath,
+      proxyPath: asset.proxyPath,
+      proxyUrl: undefined,
+      useProxyForPreview: asset.useProxyForPreview,
+      thumbnailPath: asset.thumbnailPath,
+      waveformPath: asset.waveformPath,
+      waveformPeaks: undefined,
+      mimeType: asset.mimeType,
     };
+  });
+
+  return {
+    ...project,
+    mediaLibrary: sanitizedMediaLibrary,
+  };
+}
+
+export async function saveProjectJson(
+  project: EditorProject,
+  createBackup = false
+): Promise<void> {
+  if (!isTauriRuntime()) return;
+  const invoke = await getInvoke();
+  const payload = serializeProjectForDisk(project);
+  await invoke('save_project_json_native', {
+    projectId: project.id,
+    jsonContent: JSON.stringify(payload, null, 2),
+    createBackup,
+  });
+}
+
+export async function loadAllSavedProjects(): Promise<EditorProject[]> {
+  if (!isTauriRuntime()) return [];
+  try {
+    const invoke = await getInvoke();
+    const rawList = await invoke<string[]>('list_projects_native');
+    const projects: EditorProject[] = [];
+    for (const raw of rawList) {
+      try {
+        projects.push(JSON.parse(raw) as EditorProject);
+      } catch {
+        // Ignore corrupted file safely
+      }
+    }
+    return projects.sort(
+      (a, b) => new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime()
+    );
+  } catch {
+    return [];
+  }
+}
+
+export async function deleteSavedProject(
+  projectId: string,
+  deleteManagedCopies = false
+): Promise<void> {
+  if (!isTauriRuntime()) return;
+  const invoke = await getInvoke();
+  await invoke('delete_project_native', {
+    projectId,
+    deleteManagedCopies,
+  });
+}
+
+export async function listProjectBackups(projectId: string): Promise<ProjectBackupInfo[]> {
+  if (!isTauriRuntime()) return [];
+  const invoke = await getInvoke();
+  return invoke<ProjectBackupInfo[]>('list_project_backups_native', { projectId });
+}
+
+export async function restoreProjectBackup(
+  projectId: string,
+  backupFileName: string
+): Promise<EditorProject> {
+  const invoke = await getInvoke();
+  const raw = await invoke<string>('restore_project_backup_native', {
+    projectId,
+    backupFileName,
+  });
+  return JSON.parse(raw) as EditorProject;
+}
+
+export async function rehydrateProjectMedia(project: EditorProject): Promise<{
+  project: EditorProject;
+  missingAssets: MediaAsset[];
+  disconnectedDrives: boolean;
+}> {
+  if (!isTauriRuntime() || !project.mediaLibrary?.length) {
+    return { project, missingAssets: [], disconnectedDrives: false };
+  }
+
+  const statuses = await verifyAndRegisterProjectAssets(project.mediaLibrary);
+  const byId = new Map(statuses.map((s) => [s.assetId, s]));
+  const missingAssets: MediaAsset[] = [];
+  let disconnectedDrives = false;
+
+  const updatedAssets: MediaAsset[] = project.mediaLibrary.map((asset) => {
+    const st = byId.get(asset.id);
+    if (!st) return asset;
+    if (st.driveDisconnected) disconnectedDrives = true;
+
+    const nextAsset: MediaAsset = {
+      ...asset,
+      url: st.streamUrl || '',
+      proxyUrl: st.proxyStreamUrl || undefined,
+      thumbnailUrl: st.thumbnailStreamUrl || undefined,
+      waveformPeaks: st.waveformPeaks || undefined,
+      cachedFilePath: st.resolvedPath || asset.managedPath || asset.originalPath || asset.cachedFilePath,
+      fileSizeBytes: st.fileSizeBytes || asset.fileSizeBytes,
+      fileSize: st.fileSizeBytes ? formatStorageBytes(st.fileSizeBytes) : asset.fileSize,
+      lastModifiedMs: st.lastModifiedMs || asset.lastModifiedMs,
+      missing: st.missing,
+      missingReason: st.missingReason || undefined,
+    };
+    if (st.missing) {
+      missingAssets.push(nextAsset);
+    }
+    return nextAsset;
+  });
+
+  return {
+    project: {
+      ...project,
+      mediaLibrary: updatedAssets,
+    },
+    missingAssets,
+    disconnectedDrives,
+  };
+}
+
+export async function fetchCacheStats(): Promise<{
+  bytes: number;
+  files: number;
+  freeBytes: number;
+  totalBytes: number;
+}> {
+  if (!isTauriRuntime()) {
+    return { bytes: 0, files: 0, freeBytes: 0, totalBytes: 0 };
+  }
+  try {
+    const bootstrap = await getStorageBootstrap();
+    return {
+      bytes: bootstrap.health.usedBytes || 0,
+      files: 0,
+      freeBytes: bootstrap.health.freeBytes || 0,
+      totalBytes: bootstrap.health.totalBytes || 0,
+    };
+  } catch {
+    return { bytes: 0, files: 0, freeBytes: 0, totalBytes: 0 };
+  }
+}
+
+export async function saveExportedVideoToDisk(options: {
+  blob: Blob;
+  fileName: string;
+  settings: AppSettings;
+  preferredFolderPath?: string;
+  transcodeArgs?: string[];
+  targetCodec?: 'h264' | 'hevc' | 'prores';
+}): Promise<{ savedPath: string; directory: string }> {
+  const { blob, fileName, settings, preferredFolderPath, targetCodec = 'h264' } = options;
+  const invoke = await getInvoke();
+
+  const saveFolderPath =
+    preferredFolderPath || settings.downloadsPath || settings.backupsPath;
+  if (!saveFolderPath) {
+    throw new Error('Export output directory is not configured.');
   }
 
   await invoke('ensure_directory', { path: saveFolderPath });
+  const finalOutputPath = normalizeJoin(saveFolderPath, fileName);
+  const rawBuffer = await blob.arrayBuffer();
+  const uint8 = new Uint8Array(rawBuffer);
 
-  // Avoid double lossy re-encoding when rendered blob is already high-bitrate WebCodecs MP4
-  if (isMp4Source && passthroughIfMp4 && fullSavePath.toLowerCase().endsWith('.mp4')) {
-    await writeBinaryToDisk(fullSavePath, renderedBlob);
-    return {
-      savedPath: fullSavePath,
-      savedToDisk: true,
-      usedFfmpeg: false,
-      ffmpegCommand: cmdPreview,
-    };
+  if (options.transcodeArgs && options.transcodeArgs.length > 0) {
+    const tempBase = settings.cachePath || saveFolderPath;
+    await invoke('ensure_directory', { path: tempBase });
+    const tempPath = normalizeJoin(tempBase, `_tmp_${Date.now()}_${fileName}.webm`);
+    await writeBinaryToDisk(tempPath, uint8);
+
+    const outputExt = targetCodec === 'prores' ? '.mov' : '.mp4';
+    const cleanOut = finalOutputPath.replace(/\.[^.]+$/, '') + outputExt;
+
+    const codecArgs =
+      targetCodec === 'prores'
+        ? [
+            '-c:v',
+            'prores_ks',
+            '-profile:v',
+            '3',
+            '-pix_fmt',
+            'yuv422p10le',
+            '-c:a',
+            'pcm_s16le',
+          ]
+        : targetCodec === 'hevc'
+          ? [
+              '-c:v',
+              'libx265',
+              '-preset',
+              'medium',
+              '-crf',
+              '18',
+              '-pix_fmt',
+              'yuv420p',
+              '-tag:v',
+              'hvc1',
+              '-c:a',
+              'aac',
+              '-b:a',
+              '256k',
+              '-movflags',
+              '+faststart',
+            ]
+          : [
+              '-c:v',
+              'libx264',
+              '-preset',
+              'slow',
+              '-crf',
+              '16',
+              '-pix_fmt',
+              'yuv420p',
+              '-c:a',
+              'aac',
+              '-b:a',
+              '256k',
+              '-movflags',
+              '+faststart',
+            ];
+
+    try {
+      const ffmpegArgs = [
+        '-y',
+        '-i',
+        tempPath,
+        ...options.transcodeArgs,
+        ...codecArgs,
+        '-color_primaries',
+        'bt709',
+        '-color_trc',
+        'bt709',
+        '-colorspace',
+        'bt709',
+        cleanOut,
+      ];
+      await invoke('run_ffmpeg_export', { args: ffmpegArgs });
+      await invoke('delete_temp_file', { path: tempPath }).catch(() => {});
+      return { savedPath: cleanOut, directory: saveFolderPath };
+    } catch (err) {
+      await invoke('delete_temp_file', { path: tempPath }).catch(() => {});
+      throw new Error(`FFmpeg export failed: ${err}`, { cause: err });
+    }
   }
 
-  // Write the rendered composite blob directly via binary IPC
-  await writeBinaryToDisk(tempPath, renderedBlob);
-
-  // Run FFmpeg transcode with HQ CRF 17 & BT.709 color tags at fullSavePath
-  const ffmpegArgs = [
-    '-y',
-    '-i', tempPath,
-    '-c:v', 'libx264',
-    '-profile:v', 'high',
-    '-pix_fmt', 'yuv420p',
-    '-preset', 'medium',
-    '-crf', '17',
-    '-r', String(fps),
-    '-fps_mode', 'cfr',
-    '-colorspace', 'bt709',
-    '-color_primaries', 'bt709',
-    '-color_trc', 'bt709',
-    '-color_range', 'tv',
-    '-c:a', 'aac',
-    '-b:a', '256k',
-    '-movflags', '+faststart',
-    fullSavePath,
-  ];
-
-  try {
-    await invoke('run_ffmpeg_export', { args: ffmpegArgs });
-    await invoke('delete_temp_file', { path: tempPath }).catch(() => {});
-    return {
-      savedPath: fullSavePath,
-      savedToDisk: true,
-      usedFfmpeg: true,
-      ffmpegCommand: cmdPreview,
-    };
-  } catch (ffErr: any) {
-    // Fallback: save rendered blob directly as final file if FFmpeg transcode fails
-    const errMsg = ffErr?.message || String(ffErr);
-    await writeBinaryToDisk(fullSavePath, renderedBlob);
-    await invoke('delete_temp_file', { path: tempPath }).catch(() => {});
-    return {
-      savedPath: fullSavePath,
-      savedToDisk: true,
-      usedFfmpeg: false,
-      ffmpegCommand: cmdPreview,
-      ffmpegError: errMsg,
-    };
-  }
+  await writeBinaryToDisk(finalOutputPath, uint8);
+  return { savedPath: finalOutputPath, directory: saveFolderPath };
 }
 
 export async function openPathInExplorer(path: string): Promise<void> {
   if (!isTauriRuntime()) return;
   try {
+    const invoke = await getInvoke();
     await invoke('open_in_explorer', { path });
   } catch (err) {
-    console.warn('Could not open Explorer:', err);
+    console.warn('Could not open explorer:', err);
   }
 }
 
-export async function fetchCacheStats(cachePath: string): Promise<{ bytes: number; files: number }> {
-  if (!isTauriRuntime()) return { bytes: 0, files: 0 };
+export async function registerExportedPreviewStream(filePath: string): Promise<string | null> {
+  if (!isTauriRuntime() || !filePath) return null;
   try {
-    return await invoke<{ bytes: number; files: number }>('get_cache_stats', {
-      cacheDir: cachePath,
-    });
-  } catch {
-    return { bytes: 0, files: 0 };
+    const invoke = await getInvoke();
+    return await invoke<string>('register_exported_preview_stream', { filePath });
+  } catch (err) {
+    console.warn('Could not register exported video preview stream:', err);
+    return null;
   }
 }

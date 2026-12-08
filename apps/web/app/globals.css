@@ -65,3 +65,22 @@ body {
 input[type="range"] {
   accent-color: #f4f4f5;
 }
+
+/* Waving shimmer ring around export thumbnail while encoding */
+@keyframes winecutWaveSweep {
+  0% {
+    background-position: 0% 50%;
+  }
+  50% {
+    background-position: 100% 50%;
+  }
+  100% {
+    background-position: 0% 50%;
+  }
+}
+
+.winecut-wave-border {
+  background: linear-gradient(120deg, #27272a 0%, #52525b 25%, #e4e4e7 50%, #52525b 75%, #27272a 100%);
+  background-size: 240% 240%;
+  animation: winecutWaveSweep 1.8s ease-in-out infinite;
+}

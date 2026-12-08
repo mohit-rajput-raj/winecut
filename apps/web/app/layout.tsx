@@ -19,7 +19,15 @@ export const metadata: Metadata = {
     template: "%s | Winecut",
   },
   description:
-    "Desktop and browser video editor for multi-track timeline editing, 9:16 dual-speaker split framing, color grading, and 60fps MP4 export on Windows, macOS, and Linux.",
+    "Desktop video editor for multi-track timeline editing, 9:16 dual-speaker split framing, color grading, and 60fps FFmpeg export on Windows, macOS, and Linux.",
+  icons: {
+    icon: [
+      { url: "/app-icon.svg", type: "image/svg+xml" },
+      { url: "/favicon.ico" },
+    ],
+    shortcut: "/favicon.ico",
+    apple: "/app-icon.svg",
+  },
   keywords: [
     "video editor",
     "clip cutter",

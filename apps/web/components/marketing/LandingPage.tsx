@@ -133,7 +133,7 @@ const OS_PACKAGES: Record<
     secondaryFormat: '.msi package included',
     arch: 'x64 (64-bit)',
     actionLabel: 'Download for Windows',
-    note: 'Saves projects locally under D:\\Editor or your Windows Videos folder.',
+    note: 'Stores projects, proxies, waveforms, and backups in your chosen ApplicationData folder on any Windows drive.',
   },
   macos: {
     name: 'macOS',
@@ -272,10 +272,10 @@ export function LandingPage() {
             </div>
 
             <Link
-              href="/studio"
+              href="/download"
               className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-[#161922] px-4 text-xs font-medium text-zinc-200 transition-colors hover:bg-[#1f2430] hover:text-white"
             >
-              <span>Launch Web Studio</span>
+              <span>Download Desktop App</span>
               <ArrowUpRight className="h-3.5 w-3.5 text-zinc-400" />
             </Link>
           </div>
@@ -402,7 +402,7 @@ export function LandingPage() {
                     variant="secondary"
                     className="h-8 bg-[#222736] px-4 text-xs text-zinc-100 hover:bg-[#2a3042]"
                   >
-                    <Link href="/studio">Try {activeTool.label} in Web Studio</Link>
+                    <Link href="/download">Download Winecut to Use {activeTool.label}</Link>
                   </Button>
                 </div>
               </div>
@@ -486,61 +486,61 @@ export function LandingPage() {
           </div>
         </section>
 
-        {/* Desktop vs Browser Comparison */}
+        {/* Desktop Architecture & Documentation */}
         <section id="specs" className="bg-[#101218] py-16">
           <div className="mx-auto max-w-6xl px-4 sm:px-6">
             <div className="space-y-2">
               <h2 className="text-2xl font-semibold tracking-tight text-zinc-100 sm:text-3xl">
-                Desktop app and Web Studio
+                Native Desktop Architecture &amp; Documentation
               </h2>
               <p className="text-sm text-zinc-400">
-                Both environments share one editor interface and project JSON format.
+                Built as a dedicated desktop application powered by Tauri, WebGL2 shaders, direct filesystem streaming, and native FFmpeg.
               </p>
             </div>
 
             <div className="mt-8 grid grid-cols-1 gap-5 md:grid-cols-2">
               <div className="rounded-xl bg-[#161922] p-6 space-y-4">
                 <div className="flex items-center justify-between">
-                  <h3 className="text-base font-semibold text-zinc-100">Desktop App (Windows, macOS, Linux)</h3>
+                  <h3 className="text-base font-semibold text-zinc-100">Native Media &amp; Filesystem Engine</h3>
                   <span className="rounded bg-[#0f766e]/25 px-2 py-0.5 font-mono text-[10px] text-teal-300">
-                    Native FFmpeg
+                    Direct OS Disk
                   </span>
                 </div>
                 <ul className="space-y-2.5 text-xs text-zinc-300">
                   <li className="flex items-start gap-2">
                     <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-teal-400" />
-                    <span>Encodes multi-track timelines directly with native FFmpeg CFR H.264 and AAC audio.</span>
+                    <span>Streams large 4K source footage via HTTP range requests without loading files into RAM or IndexedDB.</span>
                   </li>
                   <li className="flex items-start gap-2">
                     <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-teal-400" />
-                    <span>Saves exports straight to your chosen disk folder and opens them in Explorer or Finder.</span>
+                    <span>Keeps original media in place by default, or lets you copy/move assets into your managed Media folder.</span>
                   </li>
                   <li className="flex items-start gap-2">
                     <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-teal-400" />
-                    <span>Persists project JSON files and cached source footage locally without browser storage limits.</span>
+                    <span>Encodes multi-track timelines directly with native FFmpeg CFR H.264, HEVC, and ProRes audio-synced builds.</span>
                   </li>
                 </ul>
               </div>
 
               <div className="rounded-xl bg-[#161922] p-6 space-y-4">
                 <div className="flex items-center justify-between">
-                  <h3 className="text-base font-semibold text-zinc-100">Web Studio (Chrome &amp; Edge)</h3>
+                  <h3 className="text-base font-semibold text-zinc-100">Installation &amp; First-Launch Setup</h3>
                   <span className="rounded bg-[#101218] px-2 py-0.5 font-mono text-[10px] text-zinc-300">
-                    WebCodecs MP4
+                    Windows · macOS · Linux
                   </span>
                 </div>
                 <ul className="space-y-2.5 text-xs text-zinc-300">
                   <li className="flex items-start gap-2">
                     <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-teal-400" />
-                    <span>Open and edit directly at <span className="font-mono text-zinc-100">/studio</span> with no installation step.</span>
+                    <span>1. Install Winecut using the native installer for your OS and make sure <span className="font-mono text-zinc-100">ffmpeg</span> is on PATH.</span>
                   </li>
                   <li className="flex items-start gap-2">
                     <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-teal-400" />
-                    <span>Encodes exact-duration MP4 video client-side via WebCodecs and downloads the file.</span>
+                    <span>2. On first launch, choose your <span className="font-mono text-zinc-100">ApplicationData/</span> workspace drive for Projects, Proxies, Waveforms, Backups, and Exports.</span>
                   </li>
                   <li className="flex items-start gap-2">
-                    <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-zinc-500" />
-                    <span>Stores imported blobs in browser IndexedDB for offline reload within the same browser.</span>
+                    <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-teal-400" />
+                    <span>3. Built-in updater fetches signed desktop releases automatically whenever a new version ships.</span>
                   </li>
                 </ul>
               </div>
@@ -692,7 +692,7 @@ export function LandingPage() {
               <div className="space-y-1">
                 <h3 className="text-xs font-semibold text-zinc-100">Desktop Export Requirement</h3>
                 <p className="text-xs leading-relaxed text-zinc-400">
-                  Install <span className="font-mono text-zinc-300">ffmpeg</span> and <span className="font-mono text-zinc-300">ffprobe</span> on your system PATH to run native MP4 exports, or use Web Studio with WebCodecs.
+                  Install <span className="font-mono text-zinc-300">ffmpeg</span> and <span className="font-mono text-zinc-300">ffprobe</span> on your system PATH to run native MP4, HEVC, and ProRes exports inside the Winecut desktop app.
                 </p>
               </div>
             </div>

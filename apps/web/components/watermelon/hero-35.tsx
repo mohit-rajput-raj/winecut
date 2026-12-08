@@ -4,7 +4,7 @@
 import React from 'react';
 import Link from 'next/link';
 import { motion, type Variants } from 'framer-motion';
-import { ArrowRight, Download, Film } from 'lucide-react';
+import { ArrowRight, Download } from 'lucide-react';
 
 export interface Hero35Props {
   downloadLabel: string;
@@ -141,19 +141,21 @@ export function Hero35({
         variants={navVariants}
         initial="hidden"
         animate="show"
-        className="relative z-20 mx-auto flex w-full max-w-6xl items-center justify-between px-4 py-5 sm:px-6"
+        className="relative z-20 mx-auto mt-4 flex w-[calc(100%-2rem)] max-w-6xl items-center justify-between rounded-2xl border border-white/12 bg-[#0a0c12]/60 px-4 py-2.5 backdrop-blur-xl shadow-[0_8px_32px_rgba(0,0,0,0.45)] sm:px-5"
       >
-        <div className="flex items-center gap-2.5">
-          <div className="flex h-7 w-7 items-center justify-center rounded-md bg-[#181b24]/90 text-teal-400">
-            <Film className="h-4 w-4" />
-          </div>
+        <Link href="/" className="flex items-center gap-2.5 shrink-0">
+          <img
+            src="/app-icon.svg"
+            alt="Winecut"
+            className="h-7 w-7 rounded-lg ring-1 ring-white/15"
+          />
           <span className="text-sm font-semibold tracking-tight text-zinc-100">
             Winecut
           </span>
-          <span className="rounded bg-[#161922]/90 px-1.5 py-0.5 font-mono text-[10px] text-zinc-400">
-            v0.1.0
+          <span className="rounded bg-white/[0.08] px-1.5 py-0.5 font-mono text-[10px] text-zinc-300">
+            v0.2.0
           </span>
-        </div>
+        </Link>
 
         <nav
           aria-label="Primary sections"
@@ -178,7 +180,7 @@ export function Hero35({
             onClick={() => onSelectSection('specs')}
             className="cursor-pointer transition-colors hover:text-white"
           >
-            Desktop &amp; Web
+            Setup &amp; Docs
           </button>
           <button
             type="button"
@@ -191,10 +193,10 @@ export function Hero35({
 
         <div className="flex items-center gap-2">
           <Link
-            href="/studio"
+            href="/download"
             className="inline-flex h-8 items-center rounded-full bg-[#151821]/85 px-3.5 text-xs font-medium text-zinc-200 transition-colors hover:bg-[#1e2330] hover:text-white"
           >
-            Open Web Studio
+            All Installers
           </Link>
           <button
             type="button"
@@ -202,7 +204,7 @@ export function Hero35({
             className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full bg-zinc-100 px-3.5 text-xs font-semibold text-zinc-950 transition-colors hover:bg-white"
           >
             <Download className="h-3.5 w-3.5" />
-            <span>Install</span>
+            <span>Download</span>
           </button>
         </div>
       </motion.header>
@@ -214,7 +216,7 @@ export function Hero35({
           <div className="space-y-8 lg:col-span-7">
             <div className="inline-flex items-center gap-2 rounded-full bg-[#151821]/90 px-3 py-1 text-[11px] font-medium text-zinc-300">
               <span className="h-1.5 w-1.5 rounded-full bg-teal-400" />
-              <span>Desktop App · Windows, macOS, Linux · Web Studio</span>
+              <span>Desktop App · Windows, macOS, Linux · Native FFmpeg</span>
             </div>
 
             <motion.h1
@@ -274,7 +276,7 @@ export function Hero35({
               variants={rightItemVariants}
               className="text-sm leading-relaxed text-zinc-300 sm:text-base"
             >
-              Edit multi-track video, crop two speakers into 9:16 vertical splits, align captions with canvas snap guides, and render locally with native FFmpeg or WebCodecs.
+              Edit multi-track video, crop two speakers into 9:16 vertical splits, align captions with canvas snap guides, and render locally with native desktop FFmpeg.
             </motion.p>
 
             <motion.div
@@ -292,10 +294,10 @@ export function Hero35({
               </a>
 
               <Link
-                href="/studio"
+                href="/download"
                 className="inline-flex h-11 items-center gap-2 rounded-full bg-[#181b24]/95 px-5 text-xs font-medium text-zinc-100 transition-colors hover:bg-[#222735]"
               >
-                <span>Open Web Studio</span>
+                <span>Installation Guide</span>
                 <ArrowRight className="h-3.5 w-3.5 text-zinc-400" />
               </Link>
             </motion.div>

@@ -1,9 +1,23 @@
 export type AspectRatio = '9:16' | '16:9' | '1:1' | '4:5';
 export type ProjectMode = 'editing' | 'clipping';
 
+export type MediaStorageMode = 'referenced' | 'copied' | 'moved';
+
 export interface AppSettings {
+  dataRootPath: string;
+  projectsPath: string;
+  mediaPath: string;
+  stockMediaPath: string;
+  proxiesPath: string;
+  thumbnailsPath: string;
+  waveformsPath: string;
   cachePath: string;
   downloadsPath: string;
+  presetsPath: string;
+  pluginsPath: string;
+  backupsPath: string;
+  defaultImportMode: MediaStorageMode;
+  setupCompleted: boolean;
   defaultResolution: '720p' | '1080p' | '4k';
   defaultFps: 30 | 60;
   hardwareAcceleration: 'auto' | 'nvenc' | 'quicksync' | 'software';
@@ -49,15 +63,171 @@ export interface MediaAsset {
   id: string;
   name: string;
   type: MediaType;
+  /** Authorized loopback Range-stream URL for timeline/canvas playback; never persisted as raw binary. */
   url: string;
   thumbnailUrl?: string;
   duration: number; // in seconds
   width?: number;
   height?: number;
   fps?: number;
+  hasAudio?: boolean;
+  audioChannels?: number;
+  audioSampleRate?: number;
+  pixFmt?: string;
   fileSize?: string;
+  fileSizeBytes?: number;
+  lastModifiedMs?: number;
+  /** Original location on the OS filesystem (kept in place by default). */
+  originalPath?: string;
+  /** Managed copy path inside ApplicationData/Media when storageMode is 'copied' or 'moved'. */
+  managedPath?: string;
+  storageMode?: MediaStorageMode;
+  /** Active full-resolution path on disk used by FFmpeg export (managedPath || originalPath). */
   cachedFilePath?: string;
+  /** Optional proxy video inside ApplicationData/Proxies used strictly for timeline preview. */
+  proxyPath?: string;
+  proxyUrl?: string;
+  useProxyForPreview?: boolean;
+  /** Cached JPEG thumbnail path inside ApplicationData/Thumbnails. */
+  thumbnailPath?: string;
+  /** Cached audio waveform peaks JSON path inside ApplicationData/Waveforms. */
+  waveformPath?: string;
+  waveformPeaks?: number[];
   mimeType?: string;
+  /** Set on project reopen if source file or drive cannot be reached. */
+  missing?: boolean;
+  missingReason?: string;
+}
+
+export interface ManagedAppPaths {
+  dataRoot: string;
+  projectsDir: string;
+  mediaDir: string;
+  stockMediaDir: string;
+  proxiesDir: string;
+  thumbnailsDir: string;
+  waveformsDir: string;
+  cacheDir: string;
+  exportsDir: string;
+  presetsDir: string;
+  pluginsDir: string;
+  backupsDir: string;
+}
+
+export interface DirectoryHealth {
+  path: string;
+  exists: boolean;
+  driveMissing: boolean;
+  writable: boolean;
+  freeBytes: number;
+  totalBytes: number;
+  usedBytes: number;
+  error?: string | null;
+}
+
+export interface StorageBootstrapStatus {
+  setupCompleted: boolean;
+  storageUnavailable: boolean;
+  unavailableReason?: string | null;
+  dataRoot?: string | null;
+  suggestedRoot: string;
+  paths?: ManagedAppPaths | null;
+  health: DirectoryHealth;
+}
+
+export interface StorageMigrationResult {
+  newRoot: string;
+  paths: ManagedAppPaths;
+  copiedFiles: number;
+  copiedBytes: number;
+  updatedProjects: number;
+  sourceCleaned: boolean;
+}
+
+export interface NativeMediaImportResult {
+  assetId: string;
+  name: string;
+  originalPath: string;
+  managedPath?: string | null;
+  activePath: string;
+  storageMode: MediaStorageMode;
+  streamUrl: string;
+  thumbnailPath?: string | null;
+  thumbnailStreamUrl?: string | null;
+  waveformPath?: string | null;
+  waveformPeaks?: number[] | null;
+  fileSizeBytes: number;
+  lastModifiedMs: number;
+  duration: number;
+  width: number;
+  height: number;
+  fps: number;
+  hasAudio: boolean;
+  audioChannels: number;
+  audioSampleRate: number;
+  hasVideo: boolean;
+  pixFmt?: string | null;
+}
+
+export interface VerifiedAssetStatus {
+  assetId: string;
+  resolvedPath?: string | null;
+  streamUrl?: string | null;
+  proxyStreamUrl?: string | null;
+  thumbnailStreamUrl?: string | null;
+  waveformPeaks?: number[] | null;
+  missing: boolean;
+  missingReason?: string | null;
+  driveDisconnected: boolean;
+  fileSizeBytes: number;
+  lastModifiedMs: number;
+}
+
+export interface ProjectBackupInfo {
+  fileName: string;
+  path: string;
+  modifiedMs: number;
+  sizeBytes: number;
+}
+
+export type StockMediaCategory = 'images' | 'videos' | 'gifs' | 'music' | 'sfx';
+
+export interface PixabayKeyStatus {
+  configured: boolean;
+  maskedKey?: string | null;
+  filePath: string;
+  algorithm: string;
+}
+
+export interface StockMediaItem {
+  id: string;
+  provider: string;
+  category: StockMediaCategory | string;
+  mediaType: MediaType;
+  title: string;
+  tags: string[];
+  previewUrl: string;
+  thumbnailUrl?: string | null;
+  downloadUrl: string;
+  duration: number;
+  width: number;
+  height: number;
+  author: string;
+  pageUrl: string;
+  fileExt: string;
+}
+
+export interface StockSearchResponse {
+  items: StockMediaItem[];
+  total: number;
+  totalHits: number;
+  page: number;
+  perPage: number;
+  category: string;
+  query: string;
+  fetchedAtMs: number;
+  rateLimitRemaining?: string | null;
+  note?: string | null;
 }
 
 export interface Transform {
@@ -111,16 +281,82 @@ export interface MaskConfig {
   inverted: boolean;
 }
 
+export type EasingName =
+  | 'linear'
+  | 'easeIn'
+  | 'easeOut'
+  | 'easeInOut'
+  | 'easeInQuad'
+  | 'easeOutQuad'
+  | 'easeInOutQuad'
+  | 'easeInCubic'
+  | 'easeOutCubic'
+  | 'easeInOutCubic'
+  | 'easeInExpo'
+  | 'easeOutExpo'
+  | 'easeInOutExpo'
+  | 'easeOutBack'
+  | 'easeInBack'
+  | 'easeOutElastic'
+  | 'easeOutBounce'
+  | 'snap'
+  | 'cubic-bezier'
+  | 'spring';
+
+export type BezierControlPoints = [number, number, number, number];
+
+export interface SpringConfig {
+  stiffness?: number;
+  damping?: number;
+  mass?: number;
+  velocity?: number;
+}
+
+export type KeyframeProperty =
+  | 'x'
+  | 'y'
+  | 'scale'
+  | 'scaleX'
+  | 'scaleY'
+  | 'rotation'
+  | 'opacity'
+  | 'blur'
+  | 'tracking'
+  | 'fontSize'
+  | 'glowBlur';
+
+export interface KeyframePoint {
+  id: string;
+  time: number; // local seconds from clip start
+  value: number;
+  easing?: EasingName;
+  bezier?: BezierControlPoints;
+  spring?: SpringConfig;
+}
+
+export interface KeyframeTrack {
+  property: KeyframeProperty;
+  keyframes: KeyframePoint[];
+}
+
 export interface AnimationSlot {
   presetId: string;
   duration: number; // seconds
   intensity: number; // 0.1 - 2.0
+  easing?: EasingName;
+  bezier?: BezierControlPoints;
+  spring?: SpringConfig;
+  split?: 'none' | 'words' | 'chars';
+  order?: 'forward' | 'reverse' | 'random' | 'center' | 'edges';
+  stagger?: number; // seconds between units
+  delay?: number; // seconds before slot begins
 }
 
 export interface ClipAnimations {
   in?: AnimationSlot;
   out?: AnimationSlot;
   middle?: AnimationSlot;
+  keyframes?: KeyframeTrack[];
 }
 
 export interface SpeedPoint {
@@ -146,7 +382,49 @@ export type TransitionType =
   | 'glitch'
   | 'wipe-left'
   | 'wipe-right'
-  | 'radial-wipe';
+  | 'radial-wipe'
+  | 'blur-dissolve'
+  | 'light-sweep'
+  | 'ink'
+  | 'flip'
+  | 'strips'
+  | 'luma';
+
+export type TextAlignMode = 'left' | 'center' | 'right';
+export type TextTransformCase = 'none' | 'uppercase' | 'lowercase' | 'capitalize';
+
+export interface GradientStop {
+  offset: number; // 0..1
+  color: string;
+}
+
+export interface GradientStyle {
+  type: 'linear' | 'radial';
+  angle?: number; // degrees, 0 = top-to-bottom, 90 = left-to-right
+  stops: GradientStop[];
+}
+
+export interface MotionGraphicElement {
+  id: string;
+  kind: 'rect' | 'pill' | 'circle' | 'line' | 'text';
+  x: number; // offset px in canonical stage space relative to layer anchor
+  y: number;
+  width?: number;
+  height?: number;
+  fill?: string;
+  gradient?: GradientStyle;
+  strokeColor?: string;
+  strokeWidth?: number;
+  borderRadius?: number;
+  opacity?: number;
+  text?: string;
+  fontSize?: number;
+  fontFamily?: string;
+  fontWeight?: string;
+  color?: string;
+  shadowBlur?: number;
+  shadowColor?: string;
+}
 
 export interface TransitionEdge {
   id: string;
@@ -195,14 +473,32 @@ export interface TimelineClip {
   fontFamily?: string;
   animationPreset?: 'fade' | 'pop' | 'typewriter' | 'bounce';
   fontWeight?: string;
+  fontItalic?: boolean;
   strokeWidth?: number;
   strokeColor?: string;
   shadowBlur?: number;
   shadowColor?: string;
+  shadowOffsetX?: number;
+  shadowOffsetY?: number;
+  glowColor?: string;
+  glowBlur?: number;
   bgPadding?: number;
   bgRadius?: number;
+  boxBorderColor?: string;
+  boxBorderWidth?: number;
   letterSpacing?: number;
+  lineHeight?: number;
+  textAlign?: TextAlignMode;
+  textCase?: TextTransformCase;
   gradientColors?: [string, string];
+  textGradient?: GradientStyle;
+  bgGradient?: GradientStyle;
+  anchorPoint?: { x: number; y: number };
+  templateId?: string;
+  templateCategory?: string;
+  templateAttribution?: string;
+  motionElements?: MotionGraphicElement[];
+  googleFontId?: string;
 
   // Sticker Properties (for 'sticker' clips)
   stickerId?: string;
@@ -212,9 +508,25 @@ export interface TimelineClip {
   // Image & Overlay Styling
   fitMode?: 'cover' | 'contain' | 'fill';
   borderRadius?: number;
+  borderRadiusPct?: number; // 0..100% proportional corner radius (100 = circle/pill)
   borderWidth?: number;
   borderColor?: string;
+  neonGlowColor?: string;
+  neonGlowIntensity?: number; // 0..100
   dropShadow?: boolean;
+
+  // Source Crop & Target Slot Framing (from Extract Frame / Split Framer -> Edit Video)
+  sourceCrop?: CropRegionRect;
+  slotRect?: CropRegionRect;
+  slotFitMode?: 'cover' | 'contain';
+  dividerBelow?: { width: number; color: string };
+}
+
+export interface CropRegionRect {
+  x: number; // 0..100 percentage
+  y: number; // 0..100 percentage
+  width: number; // 0..100 percentage
+  height: number; // 0..100 percentage
 }
 
 export interface FramerBox {
@@ -235,7 +547,14 @@ export interface FramerSettings {
   dividerWidth: number;
   dividerColor: string;
   splitRatio: number;
-  viewMode: 'framing_crop' | 'split_preview';
+  viewMode: 'framing_crop' | 'split_preview' | 'live_dual';
+  lockSlotAspect?: boolean;
+  pipPosition?: 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
+  pipSize?: number; // 20..48 (% of stage width)
+  pipRadius?: number; // 0..100 (% corner roundness -> 100 = pill/circle)
+  pipBorderWidth?: number; // 0..10 px (canonical 720p scale)
+  pipBorderColor?: string; // hex color
+  pipNeonGlow?: number; // 0..100 (%)
 }
 
 export type TrackType = 'video' | 'audio' | 'text';

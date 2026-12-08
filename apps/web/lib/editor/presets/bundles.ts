@@ -158,6 +158,12 @@ export const TRANSITION_PRESETS: TransitionPresetDef[] = [
   { id: 'wipe-right', label: 'Wipe Right', defaultDuration: 0.5, ffmpegXfade: 'wiperight' },
   { id: 'radial-wipe', label: 'Radial Wipe', defaultDuration: 0.6, ffmpegXfade: 'radial' },
   { id: 'glitch', label: 'Digital Glitch', defaultDuration: 0.4, ffmpegXfade: 'pixelize' },
+  { id: 'blur-dissolve', label: 'Blur Dissolve', defaultDuration: 0.45, ffmpegXfade: 'smoothleft' },
+  { id: 'light-sweep', label: 'Gold Light Sweep', defaultDuration: 0.45, ffmpegXfade: 'fadewhite' },
+  { id: 'ink', label: 'Ink Bleed', defaultDuration: 0.55, ffmpegXfade: 'circleopen' },
+  { id: 'flip', label: '3D Card Flip', defaultDuration: 0.45, ffmpegXfade: 'vertopen' },
+  { id: 'strips', label: 'Zigzag Strips', defaultDuration: 0.5, ffmpegXfade: 'hlslice' },
+  { id: 'luma', label: 'Soft Luma Wipe', defaultDuration: 0.5, ffmpegXfade: 'smoothright' },
 ];
 
 export interface StickerPresetDef {
@@ -255,114 +261,6 @@ export const STICKER_PACKS: StickerPresetDef[] = [
   },
 ];
 
-export interface TextStyleTemplate {
-  id: string;
-  label: string;
-  previewText: string;
-  textColor: string;
-  textBgColor: string;
-  fontSize: number;
-  fontFamily: string;
-  fontWeight: string;
-  strokeWidth?: number;
-  strokeColor?: string;
-  shadowBlur?: number;
-  shadowColor?: string;
-  bgPadding?: number;
-  bgRadius?: number;
-  letterSpacing?: number;
-  gradientColors?: [string, string];
-  inAnim?: string;
-}
-
-export const TEXT_STYLE_TEMPLATES: TextStyleTemplate[] = [
-  {
-    id: 'viral-bold',
-    label: 'Viral Bold',
-    previewText: 'WAIT FOR IT',
-    textColor: '#fde047',
-    textBgColor: 'rgba(0,0,0,0)',
-    fontSize: 42,
-    fontFamily: 'Impact, Inter, sans-serif',
-    fontWeight: '900',
-    strokeWidth: 4,
-    strokeColor: '#000000',
-    shadowBlur: 10,
-    shadowColor: 'rgba(0,0,0,0.85)',
-    letterSpacing: 1,
-    inAnim: 'pop-in',
-  },
-  {
-    id: 'clean-pill',
-    label: 'Minimal Pill',
-    previewText: 'Key Takeaway',
-    textColor: '#ffffff',
-    textBgColor: 'rgba(15, 23, 42, 0.85)',
-    fontSize: 30,
-    fontFamily: 'Inter, sans-serif',
-    fontWeight: '700',
-    bgPadding: 14,
-    bgRadius: 999,
-    inAnim: 'slide-up',
-  },
-  {
-    id: 'fire-gradient',
-    label: 'Fire Gradient',
-    previewText: 'HIGHLIGHT',
-    textColor: '#fb923c',
-    gradientColors: ['#fde047', '#ef4444'],
-    textBgColor: 'rgba(0,0,0,0)',
-    fontSize: 40,
-    fontFamily: 'Inter, sans-serif',
-    fontWeight: '900',
-    strokeWidth: 2,
-    strokeColor: '#18181b',
-    shadowBlur: 12,
-    shadowColor: 'rgba(239,68,68,0.45)',
-    inAnim: 'zoom-in',
-  },
-  {
-    id: 'cyber-outline',
-    label: 'Cyan Outline',
-    previewText: 'CHAPTER 01',
-    textColor: '#67e8f9',
-    textBgColor: 'rgba(8, 51, 68, 0.65)',
-    fontSize: 32,
-    fontFamily: 'monospace',
-    fontWeight: '800',
-    strokeWidth: 2,
-    strokeColor: '#0e7490',
-    bgPadding: 12,
-    bgRadius: 8,
-    letterSpacing: 3,
-    inAnim: 'fade-in',
-  },
-  {
-    id: 'gold-cinema',
-    label: 'Cinema Title',
-    previewText: 'A NEW STORY',
-    textColor: '#fef3c7',
-    gradientColors: ['#fef3c7', '#d97706'],
-    textBgColor: 'rgba(0,0,0,0)',
-    fontSize: 36,
-    fontFamily: 'Georgia, serif',
-    fontWeight: '700',
-    letterSpacing: 4,
-    shadowBlur: 14,
-    shadowColor: 'rgba(0,0,0,0.9)',
-    inAnim: 'fade-in',
-  },
-  {
-    id: 'lower-third',
-    label: 'Speaker Tag',
-    previewText: 'ALEX MERCER · HOST',
-    textColor: '#09090b',
-    textBgColor: '#f4f4f5',
-    fontSize: 26,
-    fontFamily: 'Inter, sans-serif',
-    fontWeight: '800',
-    bgPadding: 12,
-    bgRadius: 6,
-    inAnim: 'slide-right',
-  },
-];
+import { MOTION_TEMPLATE_LIBRARY, type TextStyleTemplate } from '../engine/templates';
+export type { TextStyleTemplate };
+export const TEXT_STYLE_TEMPLATES: TextStyleTemplate[] = MOTION_TEMPLATE_LIBRARY;

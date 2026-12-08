@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "skills": {
+    "24fps-brief": {
+      "source": "misbahsy/24fps-skills",
+      "sourceType": "github",
+      "skillPath": "skills/24fps-brief/SKILL.md",
+      "computedHash": "a04cc68a629a84c8a0ec2b8fb45301b7975f848f5bea338f109d856d85908592"
+    },
+    "24fps-motion": {
+      "source": "misbahsy/24fps-skills",
+      "sourceType": "github",
+      "skillPath": "skills/24fps-motion/SKILL.md",
+      "computedHash": "487e6db3e873eced1e668bfaa3ccc33484145292ba431e1cb75fcd93041bb261"
+    }
+  }
+}

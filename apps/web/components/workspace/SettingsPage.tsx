@@ -1,8 +1,16 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useWorkspace } from '../../lib/workspace/WorkspaceContext';
-import { openPathInExplorer, isTauriRuntime } from '../../lib/workspace/storage';
+import {
+  openPathInExplorer,
+  isTauriRuntime,
+  selectDirectoryDialog,
+  resetStockMediaDirToDefault,
+  inspectDirectoryHealth,
+  formatStorageBytes,
+} from '../../lib/workspace/storage';
+import type { DirectoryHealth, MediaStorageMode, ProjectBackupInfo } from '../../lib/editor/types';
 import { Button } from '../ui/button';
 import { Badge } from '../ui/badge';
 import {
@@ -21,6 +29,8 @@ import {
   Shield,
   LogOut,
   Cpu,
+  AlertTriangle,
+  ArrowRightLeft,
 } from 'lucide-react';
 
 type SettingsSection = 'storage' | 'ai' | 'account' | 'performance';
@@ -30,15 +40,50 @@ export function SettingsPage() {
     settings,
     activeProject,
     cacheStats,
+    bootstrapStatus,
     updateAppSettings,
+    migrateStorageDirectory,
+    saveProjectSnapshot,
+    listActiveProjectBackups,
+    restoreActiveProjectFromBackup,
     returnFromSettings,
     navigateToHome,
     refreshCacheStats,
   } = useWorkspace();
 
   const [section, setSection] = useState<SettingsSection>('storage');
-  const [cachePathInput, setCachePathInput] = useState(settings.cachePath);
-  const [downloadsPathInput, setDownloadsPathInput] = useState(settings.downloadsPath);
+  const [backups, setBackups] = useState<ProjectBackupInfo[]>([]);
+  const [loadingBackups, setLoadingBackups] = useState(false);
+
+  useEffect(() => {
+    if (section !== 'storage' || !activeProject) return;
+    let cancelled = false;
+    listActiveProjectBackups()
+      .then((list) => {
+        if (!cancelled) setBackups(list);
+      })
+      .catch(() => {
+        if (!cancelled) setBackups([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [section, activeProject, listActiveProjectBackups]);
+  const [customDownloadsPath, setCustomDownloadsPath] = useState<string | null>(null);
+  const [customStockPath, setCustomStockPath] = useState<string | null>(null);
+  const [customMigrationTarget, setCustomMigrationTarget] = useState<string | null>(null);
+  const downloadsPathInput = customDownloadsPath ?? settings.downloadsPath;
+  const stockPathInput = customStockPath ?? settings.stockMediaPath;
+  const migrationTargetInput =
+    customMigrationTarget ?? (settings.dataRootPath || bootstrapStatus?.suggestedRoot || '');
+  const [migrationHealth, setMigrationHealth] = useState<DirectoryHealth | null>(null);
+  const [removeOldAfterMigrate, setRemoveOldAfterMigrate] = useState(true);
+  const [isMigrating, setIsMigrating] = useState(false);
+  const [migrationProgress, setMigrationProgress] = useState<{
+    stage: string;
+    percent: number;
+  } | null>(null);
+  const [storageError, setStorageError] = useState<string | null>(null);
   const [geminiKeyInput, setGeminiKeyInput] = useState(settings.geminiApiKey);
   const [showApiKey, setShowApiKey] = useState(false);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
@@ -46,48 +91,122 @@ export function SettingsPage() {
 
   const flashSaved = (msg: string) => {
     setSavedNotice(msg);
-    setTimeout(() => setSavedNotice(null), 2500);
+    setTimeout(() => setSavedNotice(null), 3000);
   };
 
-  const handleSavePaths = async () => {
+  const handleSaveExportPath = async () => {
+    setStorageError(null);
     await updateAppSettings({
-      cachePath: cachePathInput.trim() || 'D:\\Editor\\cache',
-      downloadsPath: downloadsPathInput.trim() || 'D:\\Editor\\downloads',
+      downloadsPath: downloadsPathInput.trim() || settings.backupsPath,
     });
     await refreshCacheStats();
-    flashSaved('Storage paths updated & directories verified!');
+    flashSaved('Export output folder saved!');
   };
 
-  const handleResetPaths = async () => {
-    setCachePathInput('D:\\Editor\\cache');
-    setDownloadsPathInput('D:\\Editor\\downloads');
-    await updateAppSettings({
-      cachePath: 'D:\\Editor\\cache',
-      downloadsPath: 'D:\\Editor\\downloads',
-    });
-    flashSaved('Paths reset to D:\\Editor defaults.');
+  const handleResetExportPath = async () => {
+    const defaultExports = bootstrapStatus?.paths?.exportsDir || settings.downloadsPath;
+    setCustomDownloadsPath(defaultExports);
+    await updateAppSettings({ downloadsPath: defaultExports });
+    flashSaved('Export directory reset to ApplicationData/Exports.');
   };
 
-  const handleBrowsePath = async (target: 'cache' | 'downloads') => {
+  const handleBrowseExportFolder = async () => {
     try {
-      if ('showDirectoryPicker' in window) {
-        // @ts-ignore
-        const dir = await window.showDirectoryPicker();
-        if (dir?.name) {
-          if (target === 'cache') setCachePathInput(`D:\\Editor\\${dir.name}`);
-          else setDownloadsPathInput(`D:\\Editor\\${dir.name}`);
-          return;
-        }
+      const picked = await selectDirectoryDialog({
+        title: 'Choose Default Export Folder',
+        defaultPath: downloadsPathInput || undefined,
+        saveAsExportDir: true,
+      });
+      if (picked) {
+        setCustomDownloadsPath(picked);
+        await updateAppSettings({ downloadsPath: picked });
+        flashSaved('Export folder selected and authorized.');
       }
-      const val = prompt(
-        `Enter full ${target === 'cache' ? 'Cache' : 'Downloads'} folder path:`,
-        target === 'cache' ? cachePathInput : downloadsPathInput
+    } catch (err) {
+      setStorageError(String(err));
+    }
+  };
+
+  const handleBrowseStockFolder = async () => {
+    setStorageError(null);
+    try {
+      const picked = await selectDirectoryDialog({
+        title: 'Choose Downloaded Stock Media Folder',
+        defaultPath: stockPathInput || undefined,
+        saveAsStockDir: true,
+      });
+      if (picked) {
+        setCustomStockPath(picked);
+        await updateAppSettings({ stockMediaPath: picked });
+        flashSaved('Stock media downloads folder updated & authorized.');
+      }
+    } catch (err) {
+      setStorageError(String(err));
+    }
+  };
+
+  const handleResetStockFolder = async () => {
+    setStorageError(null);
+    try {
+      const defPath = await resetStockMediaDirToDefault();
+      setCustomStockPath(defPath);
+      await updateAppSettings({ stockMediaPath: defPath });
+      flashSaved('Stock downloads folder reset to ApplicationData/Media/Stock.');
+    } catch (err) {
+      setStorageError(String(err));
+    }
+  };
+
+  const handleBrowseMigrationTarget = async () => {
+    setStorageError(null);
+    try {
+      const picked = await selectDirectoryDialog({
+        title: 'Choose New ApplicationData Root Folder',
+        defaultPath: migrationTargetInput || undefined,
+      });
+      if (picked) {
+        setCustomMigrationTarget(picked);
+        const h = await inspectDirectoryHealth(picked);
+        setMigrationHealth(h);
+        if (h.error) setStorageError(h.error);
+      }
+    } catch (err) {
+      setStorageError(String(err));
+    }
+  };
+
+  const handleRunStorageMigration = async () => {
+    const dest = migrationTargetInput.trim();
+    if (!dest) {
+      setStorageError('Choose a destination folder first.');
+      return;
+    }
+    setStorageError(null);
+    setIsMigrating(true);
+    setMigrationProgress({ stage: 'Checking destination disk space...', percent: 5 });
+
+    let unlisten: (() => void) | null = null;
+    try {
+      if (isTauriRuntime()) {
+        const { listen } = await import('@tauri-apps/api/event');
+        unlisten = await listen<{ stage: string; percent: number }>(
+          'storage-migration-progress',
+          (ev) => {
+            setMigrationProgress(ev.payload);
+          }
+        );
+      }
+      const res = await migrateStorageDirectory(dest, removeOldAfterMigrate);
+      setMigrationProgress(null);
+      flashSaved(
+        `Migrated ${res.copiedFiles} file(s) and updated ${res.updatedProjects} project(s) safely!`
       );
-      if (val) {
-        if (target === 'cache') setCachePathInput(val.trim());
-        else setDownloadsPathInput(val.trim());
-      }
-    } catch {}
+    } catch (err) {
+      setStorageError(String(err));
+    } finally {
+      if (unlisten) unlisten();
+      setIsMigrating(false);
+    }
   };
 
   const handleVerifyGeminiKey = () => {
@@ -97,12 +216,6 @@ export function SettingsPage() {
       setGeminiStatus('verified');
       flashSaved('Gemini API configuration saved.');
     }, 600);
-  };
-
-  const formatBytes = (bytes: number) => {
-    if (bytes < 1024) return `${bytes} B`;
-    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
   };
 
   const sections = [
@@ -190,31 +303,185 @@ export function SettingsPage() {
           {section === 'storage' && (
             <div className="space-y-5">
               <div>
-                <h2 className="text-lg font-bold text-white">Storage & Folder Locations</h2>
+                <h2 className="text-lg font-bold text-white">ApplicationData &amp; Media Storage</h2>
                 <p className="text-xs text-zinc-400 mt-1">
-                  Configure where Winecut saves exported MP4 videos and caches project drafts & media files.
+                  Manage native OS filesystem directories for Projects, Proxies, Thumbnails, Waveforms, Backups, and Exports.
                 </p>
               </div>
 
+              {storageError && (
+                <div className="flex items-start gap-2 rounded-xl border border-amber-500/40 bg-amber-950/40 p-3 text-xs text-amber-200">
+                  <AlertTriangle className="w-4 h-4 shrink-0 text-amber-400 mt-0.5" />
+                  <span>{storageError}</span>
+                </div>
+              )}
+
+              {/* Active ApplicationData Root & Safe Migration */}
               <div className="p-5 rounded-2xl border border-zinc-800 bg-[#111319] space-y-4">
-                {/* Export / Downloads Path */}
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <HardDrive className="w-4 h-4 text-emerald-400" />
+                    <span className="text-xs font-semibold text-zinc-200">
+                      ApplicationData Root Directory
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => openPathInExplorer(settings.dataRootPath)}
+                    className="text-[11px] text-zinc-400 hover:text-white flex items-center gap-1 cursor-pointer"
+                  >
+                    <ExternalLink className="w-3 h-3" />
+                    <span>Open Folder</span>
+                  </button>
+                </div>
+
+                <div className="rounded-lg bg-zinc-950 border border-zinc-800 px-3 py-2 text-xs font-mono text-zinc-200 break-all">
+                  {settings.dataRootPath || 'Not configured'}
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-zinc-400">
+                  <span>Managed Size: {formatStorageBytes(cacheStats.bytes)}</span>
+                  <span>
+                    Drive Free: {formatStorageBytes(cacheStats.freeBytes)} /{' '}
+                    {formatStorageBytes(cacheStats.totalBytes)}
+                  </span>
+                </div>
+
+                {/* Safe Migration Controls */}
+                <div className="pt-3 border-t border-zinc-800/80 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-semibold text-zinc-200 flex items-center gap-1.5">
+                      <ArrowRightLeft className="w-3.5 h-3.5 text-blue-400" />
+                      Move / Migrate Storage Directory
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => void handleBrowseMigrationTarget()}
+                      className="text-[11px] text-blue-400 hover:underline cursor-pointer"
+                    >
+                      Choose New Folder...
+                    </button>
+                  </div>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={migrationTargetInput}
+                      onChange={(e) => setCustomMigrationTarget(e.target.value)}
+                      className="flex-1 bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-xs text-zinc-100 font-mono focus:border-blue-500 focus:outline-hidden"
+                      placeholder="Select destination folder on another drive..."
+                    />
+                    <Button
+                      size="sm"
+                      disabled={
+                        isMigrating ||
+                        !migrationTargetInput.trim() ||
+                        migrationTargetInput.trim() === settings.dataRootPath
+                      }
+                      onClick={() => void handleRunStorageMigration()}
+                      className="h-8 text-[11px] bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer shrink-0"
+                    >
+                      {isMigrating ? 'Migrating...' : 'Migrate Safely'}
+                    </Button>
+                  </div>
+                  {migrationHealth && (
+                    <div className="text-[11px] font-mono text-zinc-400">
+                      Target Free: {formatStorageBytes(migrationHealth.freeBytes)} ·{' '}
+                      {migrationHealth.writable && !migrationHealth.driveMissing
+                        ? 'Writable'
+                        : migrationHealth.error || 'Unavailable'}
+                    </div>
+                  )}
+                  <label className="flex items-center gap-2 text-[11px] text-zinc-400 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={removeOldAfterMigrate}
+                      onChange={(e) => setRemoveOldAfterMigrate(e.target.checked)}
+                      className="accent-emerald-500"
+                    />
+                    <span>
+                      Clean up old managed cache folders after verified byte copy (never deletes external original footage)
+                    </span>
+                  </label>
+                  {migrationProgress && (
+                    <div className="rounded-lg bg-zinc-950 border border-zinc-800 p-2.5 space-y-1">
+                      <div className="flex justify-between text-[11px] text-zinc-300">
+                        <span>{migrationProgress.stage}</span>
+                        <span className="font-mono">{migrationProgress.percent}%</span>
+                      </div>
+                      <div className="h-1.5 rounded-full bg-zinc-800 overflow-hidden">
+                        <div
+                          className="h-full bg-emerald-500 transition-all"
+                          style={{ width: `${migrationProgress.percent}%` }}
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Default Media Import Behavior */}
+                <div className="pt-3 border-t border-zinc-800/80 space-y-2">
+                  <label className="text-xs font-semibold text-zinc-200 block">
+                    Default Media Import Policy
+                  </label>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    {(
+                      [
+                        {
+                          id: 'referenced',
+                          label: 'Keep in Original Place',
+                          desc: 'Zero copy (Recommended)',
+                        },
+                        {
+                          id: 'copied',
+                          label: 'Copy to Media/',
+                          desc: 'Self-contained project copy',
+                        },
+                        {
+                          id: 'moved',
+                          label: 'Move to Media/',
+                          desc: 'Verify & move after import',
+                        },
+                      ] as Array<{ id: MediaStorageMode; label: string; desc: string }>
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => void updateAppSettings({ defaultImportMode: opt.id })}
+                        className={`rounded-lg border p-2.5 text-left transition-colors cursor-pointer ${
+                          settings.defaultImportMode === opt.id
+                            ? 'border-emerald-500/70 bg-emerald-950/30 text-zinc-100'
+                            : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200'
+                        }`}
+                      >
+                        <div className="text-xs font-medium">{opt.label}</div>
+                        <div className="text-[10px] text-zinc-500">{opt.desc}</div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {/* Export Output Folder */}
+              <div className="p-5 rounded-2xl border border-zinc-800 bg-[#111319] space-y-4">
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between">
                     <label className="text-xs font-semibold text-zinc-200 flex items-center gap-1.5">
                       <Folder className="w-3.5 h-3.5 text-blue-400" />
-                      Export & Downloads Folder Location
+                      Default Export Folder (Exports/)
                     </label>
                     <div className="flex items-center gap-2 text-[11px]">
                       <button
-                        onClick={() => handleBrowsePath('downloads')}
+                        type="button"
+                        onClick={() => void handleBrowseExportFolder()}
                         className="text-blue-400 hover:underline cursor-pointer"
                       >
                         Browse...
                       </button>
                       <button
+                        type="button"
                         onClick={() => openPathInExplorer(downloadsPathInput)}
                         className="text-zinc-400 hover:text-white flex items-center gap-1 cursor-pointer"
-                        title="Open folder in Windows Explorer"
+                        title="Open folder in OS file manager"
                       >
                         <ExternalLink className="w-3 h-3" />
                         <span>Open</span>
@@ -224,33 +491,55 @@ export function SettingsPage() {
                   <input
                     type="text"
                     value={downloadsPathInput}
-                    onChange={(e) => setDownloadsPathInput(e.target.value)}
-                    className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-xs text-zinc-100 font-mono focus:border-blue-500 focus:outline-hidden"
-                    placeholder="D:\Editor\downloads"
+                    readOnly
+                    className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-xs text-zinc-300 font-mono"
+                    placeholder="ApplicationData/Exports"
                   />
-                  <p className="text-[11px] text-zinc-500">
-                    All exported videos save automatically into this folder (Default: <code className="text-zinc-300">D:\Editor\downloads</code>).
-                  </p>
+                  <div className="flex items-center justify-between pt-1">
+                    <span className="text-[11px] text-zinc-500">
+                      Use Browse to authorize any custom OS folder for exports.
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={handleResetExportPath}
+                        className="h-7 text-[11px] border-zinc-800 bg-zinc-900 hover:bg-zinc-800 cursor-pointer"
+                      >
+                        <RotateCcw className="w-3 h-3 mr-1" />
+                        Reset Exports
+                      </Button>
+                      <Button
+                        size="sm"
+                        onClick={handleSaveExportPath}
+                        className="h-7 text-[11px] bg-blue-600 hover:bg-blue-500 text-white cursor-pointer"
+                      >
+                        Save
+                      </Button>
+                    </div>
+                  </div>
                 </div>
 
-                {/* Cache Path */}
+                {/* Stock Media Downloads Folder */}
                 <div className="space-y-1.5 pt-3 border-t border-zinc-800/80">
                   <div className="flex items-center justify-between">
                     <label className="text-xs font-semibold text-zinc-200 flex items-center gap-1.5">
-                      <HardDrive className="w-3.5 h-3.5 text-emerald-400" />
-                      Project Cache & Media Storage Path
+                      <Folder className="w-3.5 h-3.5 text-teal-400" />
+                      Downloaded Stock Media Folder (Media/Stock/)
                     </label>
                     <div className="flex items-center gap-2 text-[11px]">
                       <button
-                        onClick={() => handleBrowsePath('cache')}
+                        type="button"
+                        onClick={() => void handleBrowseStockFolder()}
                         className="text-blue-400 hover:underline cursor-pointer"
                       >
                         Browse...
                       </button>
                       <button
-                        onClick={() => openPathInExplorer(cachePathInput)}
+                        type="button"
+                        onClick={() => openPathInExplorer(stockPathInput)}
                         className="text-zinc-400 hover:text-white flex items-center gap-1 cursor-pointer"
-                        title="Open folder in Windows Explorer"
+                        title="Open folder in OS file manager"
                       >
                         <ExternalLink className="w-3 h-3" />
                         <span>Open</span>
@@ -259,44 +548,95 @@ export function SettingsPage() {
                   </div>
                   <input
                     type="text"
-                    value={cachePathInput}
-                    onChange={(e) => setCachePathInput(e.target.value)}
-                    className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-xs text-zinc-100 font-mono focus:border-emerald-500 focus:outline-hidden"
-                    placeholder="D:\Editor\cache"
+                    value={stockPathInput}
+                    readOnly
+                    className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-xs text-zinc-300 font-mono"
+                    placeholder="ApplicationData/Media/Stock"
                   />
-                  <p className="text-[11px] text-zinc-500">
-                    Single-JSON drafts, cached videos, audio stems, and adjustments are preserved here (Default: <code className="text-zinc-300">D:\Editor\cache</code>).
-                  </p>
-                </div>
-
-                {/* Cache Stats Row */}
-                <div className="p-3 rounded-xl bg-zinc-950 border border-zinc-800/80 flex items-center justify-between text-xs">
-                  <div className="space-y-0.5">
-                    <span className="text-zinc-400 font-medium">Current Cache Usage</span>
-                    <p className="text-[11px] font-mono text-zinc-500">
-                      {cacheStats.files} cached files · {formatBytes(cacheStats.bytes)}
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center justify-between pt-1">
+                    <span className="text-[11px] text-zinc-500">
+                      Pixabay downloads save here (defaults inside your initial ApplicationData folder).
+                    </span>
                     <Button
                       variant="outline"
                       size="sm"
-                      onClick={handleResetPaths}
+                      onClick={() => void handleResetStockFolder()}
                       className="h-7 text-[11px] border-zinc-800 bg-zinc-900 hover:bg-zinc-800 cursor-pointer"
                     >
                       <RotateCcw className="w-3 h-3 mr-1" />
-                      Reset Defaults
-                    </Button>
-                    <Button
-                      size="sm"
-                      onClick={handleSavePaths}
-                      className="h-7 text-[11px] bg-blue-600 hover:bg-blue-500 text-white cursor-pointer"
-                    >
-                      Save Locations
+                      Reset Stock Dir
                     </Button>
                   </div>
                 </div>
               </div>
+
+              {activeProject && (
+                <div className="p-5 rounded-2xl border border-zinc-800 bg-[#111319] space-y-3">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <h3 className="text-xs font-semibold text-zinc-200">
+                        Project Backups &amp; Recovery ({activeProject.name})
+                      </h3>
+                      <p className="text-[11px] text-zinc-500">
+                        Restore autosave or manual snapshots from ApplicationData/Backups.
+                      </p>
+                    </div>
+                    <Button
+                      size="sm"
+                      onClick={async () => {
+                        setLoadingBackups(true);
+                        try {
+                          await saveProjectSnapshot(activeProject, true);
+                          const refreshed = await listActiveProjectBackups();
+                          setBackups(refreshed);
+                          flashSaved('Manual backup snapshot created!');
+                        } finally {
+                          setLoadingBackups(false);
+                        }
+                      }}
+                      className="h-7 text-[11px] bg-zinc-800 hover:bg-zinc-700 text-zinc-100 cursor-pointer"
+                    >
+                      Create Backup Now
+                    </Button>
+                  </div>
+
+                  {loadingBackups ? (
+                    <div className="text-[11px] text-zinc-500 font-mono">Loading backups...</div>
+                  ) : backups.length === 0 ? (
+                    <div className="text-[11px] text-zinc-500">
+                      No backup snapshots stored yet for this project.
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5 max-h-40 overflow-y-auto">
+                      {backups.map((b) => (
+                        <div
+                          key={b.fileName}
+                          className="flex items-center justify-between rounded-lg bg-zinc-950 border border-zinc-800/80 px-3 py-2 text-[11px]"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-mono text-zinc-200 truncate">{b.fileName}</div>
+                            <div className="text-[10px] text-zinc-500">
+                              {new Date(b.modifiedMs).toLocaleString()} ·{' '}
+                              {formatStorageBytes(b.sizeBytes)}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await restoreActiveProjectFromBackup(b.fileName);
+                              flashSaved(`Restored snapshot ${b.fileName}`);
+                              returnFromSettings();
+                            }}
+                            className="rounded bg-emerald-600/80 hover:bg-emerald-500 px-2.5 py-1 text-[10px] font-semibold text-white cursor-pointer shrink-0"
+                          >
+                            Restore
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
 

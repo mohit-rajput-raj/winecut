@@ -1,12 +1,19 @@
+mod media_server;
+mod project_store;
+mod stock_media;
+mod storage_manager;
+
+use media_server::MediaServerState;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use storage_manager::{validate_authorized_path, AuthorizedDirectoriesState};
 use tauri::Emitter;
 
-fn decode_hex_utf8(hex: &str) -> Result<String, String> {
+pub(crate) fn decode_hex_utf8(hex: &str) -> Result<String, String> {
     if hex.len() % 2 != 0 {
         return Err("Invalid hex path length".to_string());
     }
@@ -25,7 +32,7 @@ use std::os::windows::process::CommandExt;
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
-fn new_silent_command(bin: &str) -> Command {
+pub(crate) fn new_silent_command(bin: &str) -> Command {
     let mut cmd = Command::new(bin);
     #[cfg(target_os = "windows")]
     cmd.creation_flags(CREATE_NO_WINDOW);
@@ -139,9 +146,8 @@ fn run_ffprobe_json(path: &str) -> Result<serde_json::Value, String> {
     serde_json::from_str(&stdout).map_err(|e| format!("Failed to parse ffprobe JSON: {}", e))
 }
 
-#[tauri::command]
-fn probe_media_streams(path: String) -> Result<serde_json::Value, String> {
-    let parsed = match run_ffprobe_json(&path) {
+pub(crate) fn probe_media_streams_internal(path: &str) -> Result<serde_json::Value, String> {
+    let parsed = match run_ffprobe_json(path) {
         Ok(v) => v,
         Err(_) => {
             return Ok(serde_json::json!({
@@ -251,6 +257,11 @@ fn probe_media_streams(path: String) -> Result<serde_json::Value, String> {
         "audio_sample_rate": audio_sample_rate,
         "audio_channels": audio_channels
     }))
+}
+
+#[tauri::command]
+fn probe_media_streams(path: String) -> Result<serde_json::Value, String> {
+    probe_media_streams_internal(&path)
 }
 
 #[tauri::command]
@@ -431,30 +442,51 @@ async fn run_ffmpeg_export(
 }
 
 #[tauri::command]
-fn ensure_directory(path: String) -> Result<String, String> {
-    fs::create_dir_all(&path).map_err(|e| format!("Failed to create directory {}: {}", path, e))?;
+fn ensure_directory(
+    app: tauri::AppHandle,
+    auth_state: tauri::State<'_, AuthorizedDirectoriesState>,
+    path: String,
+) -> Result<String, String> {
+    let authorized = validate_authorized_path(&app, &auth_state, &path, false)?;
+    fs::create_dir_all(&authorized)
+        .map_err(|e| format!("Failed to create directory {}: {}", path, e))?;
     Ok(path)
 }
 
 #[tauri::command]
-fn write_text_file(path: String, content: String) -> Result<String, String> {
-    let path_obj = Path::new(&path);
-    if let Some(parent) = path_obj.parent() {
+fn write_text_file(
+    app: tauri::AppHandle,
+    auth_state: tauri::State<'_, AuthorizedDirectoriesState>,
+    path: String,
+    content: String,
+) -> Result<String, String> {
+    let authorized = validate_authorized_path(&app, &auth_state, &path, false)?;
+    if let Some(parent) = authorized.parent() {
         fs::create_dir_all(parent)
             .map_err(|e| format!("Failed to create parent directory: {}", e))?;
     }
-    fs::write(&path, content.as_bytes())
+    fs::write(&authorized, content.as_bytes())
         .map_err(|e| format!("Failed to write file {}: {}", path, e))?;
     Ok(path)
 }
 
 #[tauri::command]
-fn read_text_file(path: String) -> Result<String, String> {
-    fs::read_to_string(&path).map_err(|e| format!("Failed to read file {}: {}", path, e))
+fn read_text_file(
+    app: tauri::AppHandle,
+    auth_state: tauri::State<'_, AuthorizedDirectoriesState>,
+    path: String,
+) -> Result<String, String> {
+    let authorized = validate_authorized_path(&app, &auth_state, &path, false)?;
+    fs::read_to_string(&authorized)
+        .map_err(|e| format!("Failed to read file {}: {}", path, e))
 }
 
 #[tauri::command]
-fn save_raw_binary_file(request: tauri::ipc::Request<'_>) -> Result<String, String> {
+fn save_raw_binary_file(
+    app: tauri::AppHandle,
+    auth_state: tauri::State<'_, AuthorizedDirectoriesState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<String, String> {
     let hex_path = request
         .headers()
         .get("x-path-hex")
@@ -462,15 +494,15 @@ fn save_raw_binary_file(request: tauri::ipc::Request<'_>) -> Result<String, Stri
         .ok_or_else(|| "Missing x-path-hex header".to_string())?;
 
     let target_path = decode_hex_utf8(hex_path)?;
-    let path_obj = Path::new(&target_path);
-    if let Some(parent) = path_obj.parent() {
+    let authorized = validate_authorized_path(&app, &auth_state, &target_path, true)?;
+    if let Some(parent) = authorized.parent() {
         fs::create_dir_all(parent)
             .map_err(|e| format!("Failed to create directory {:?}: {}", parent, e))?;
     }
 
     match request.body() {
         tauri::ipc::InvokeBody::Raw(bytes) => {
-            let mut file = fs::File::create(&target_path)
+            let mut file = fs::File::create(&authorized)
                 .map_err(|e| format!("Failed to create file {}: {}", target_path, e))?;
             file.write_all(bytes)
                 .map_err(|e| format!("Failed to write file {}: {}", target_path, e))?;
@@ -483,20 +515,19 @@ fn save_raw_binary_file(request: tauri::ipc::Request<'_>) -> Result<String, Stri
 }
 
 #[tauri::command]
-fn read_raw_binary_file(path: String) -> Result<tauri::ipc::Response, String> {
-    let bytes = fs::read(&path).map_err(|e| format!("Failed to read binary {}: {}", path, e))?;
-    Ok(tauri::ipc::Response::new(bytes))
-}
-
-#[tauri::command]
-fn save_video_file(path: String, data: Vec<u8>) -> Result<String, String> {
-    let path_obj = Path::new(&path);
-    if let Some(parent) = path_obj.parent() {
+fn save_video_file(
+    app: tauri::AppHandle,
+    auth_state: tauri::State<'_, AuthorizedDirectoriesState>,
+    path: String,
+    data: Vec<u8>,
+) -> Result<String, String> {
+    let authorized = validate_authorized_path(&app, &auth_state, &path, false)?;
+    if let Some(parent) = authorized.parent() {
         fs::create_dir_all(parent)
             .map_err(|e| format!("Failed to create directory {:?}: {}", parent, e))?;
     }
 
-    let mut file = fs::File::create(&path)
+    let mut file = fs::File::create(&authorized)
         .map_err(|e| format!("Failed to create file at {}: {}", path, e))?;
     file.write_all(&data)
         .map_err(|e| format!("Failed to write data: {}", e))?;
@@ -504,8 +535,13 @@ fn save_video_file(path: String, data: Vec<u8>) -> Result<String, String> {
 }
 
 #[tauri::command]
-fn delete_temp_file(path: String) -> Result<String, String> {
-    let _ = fs::remove_file(&path);
+fn delete_temp_file(
+    app: tauri::AppHandle,
+    auth_state: tauri::State<'_, AuthorizedDirectoriesState>,
+    path: String,
+) -> Result<String, String> {
+    let authorized = validate_authorized_path(&app, &auth_state, &path, true)?;
+    let _ = fs::remove_file(&authorized);
     Ok(format!("Deleted temp file: {}", path))
 }
 
@@ -630,45 +666,27 @@ fn open_in_explorer(path: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn get_default_app_paths() -> serde_json::Value {
-    #[cfg(target_os = "windows")]
-    {
-        // Keep D:\Editor when present or chosen, otherwise fall back cleanly to user profile directories
-        if Path::new("D:\\Editor").exists() || Path::new("D:\\").exists() {
+fn get_default_app_paths(app: tauri::AppHandle) -> serde_json::Value {
+    if let Ok(Some(cfg)) = storage_manager::read_bootstrap_config(&app) {
+        if let Some(ref root) = cfg.data_root {
+            let paths = storage_manager::ManagedAppPaths::from_root(Path::new(root));
             return serde_json::json!({
-                "cachePath": "D:\\Editor\\cache",
-                "downloadsPath": "D:\\Editor\\downloads",
-                "separator": "\\"
+                "dataRoot": paths.data_root,
+                "cachePath": paths.cache_dir,
+                "downloadsPath": cfg.export_root.unwrap_or(paths.exports_dir),
+                "separator": if cfg!(target_os = "windows") { "\\" } else { "/" }
             });
         }
-        let home = std::env::var("USERPROFILE").unwrap_or_else(|_| "C:\\Users\\Public".to_string());
-        let local_app = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| home.clone());
-        return serde_json::json!({
-            "cachePath": format!("{}\\Winecut\\cache", local_app),
-            "downloadsPath": format!("{}\\Videos\\Winecut", home),
-            "separator": "\\"
-        });
     }
 
-    #[cfg(target_os = "macos")]
-    {
-        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-        return serde_json::json!({
-            "cachePath": format!("{}/Library/Caches/Winecut", home),
-            "downloadsPath": format!("{}/Movies/Winecut", home),
-            "separator": "/"
-        });
-    }
-
-    #[cfg(target_os = "linux")]
-    {
-        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-        return serde_json::json!({
-            "cachePath": format!("{}/.cache/Winecut", home),
-            "downloadsPath": format!("{}/Videos/Winecut", home),
-            "separator": "/"
-        });
-    }
+    let suggested = storage_manager::default_suggested_root();
+    let paths = storage_manager::ManagedAppPaths::from_root(Path::new(&suggested));
+    serde_json::json!({
+        "dataRoot": paths.data_root,
+        "cachePath": paths.cache_dir,
+        "downloadsPath": paths.exports_dir,
+        "separator": if cfg!(target_os = "windows") { "\\" } else { "/" }
+    })
 }
 
 #[tauri::command]
@@ -699,11 +717,15 @@ fn resolve_system_font() -> String {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let media_server = MediaServerState::start().expect("failed to start local media stream server");
     tauri::Builder::default()
         .manage(ExportProcessState::default())
+        .manage(media_server)
+        .manage(AuthorizedDirectoriesState::default())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             check_ffmpeg_installed,
             get_ffmpeg_capabilities,
@@ -715,7 +737,6 @@ pub fn run() {
             write_text_file,
             read_text_file,
             save_raw_binary_file,
-            read_raw_binary_file,
             save_video_file,
             delete_temp_file,
             list_cached_projects,
@@ -723,13 +744,54 @@ pub fn run() {
             get_cache_stats,
             open_in_explorer,
             get_default_app_paths,
-            resolve_system_font
+            resolve_system_font,
+            storage_manager::get_storage_bootstrap,
+            storage_manager::inspect_directory_health,
+            storage_manager::initialize_application_data_dir,
+            storage_manager::select_directory_dialog,
+            storage_manager::reset_stock_media_dir_to_default,
+            storage_manager::select_media_files_dialog,
+            storage_manager::migrate_application_data_dir,
+            project_store::import_media_asset_native,
+            project_store::unregister_media_asset,
+            project_store::verify_and_register_project_assets,
+            project_store::relink_missing_asset,
+            project_store::scan_folder_for_relink,
+            project_store::generate_proxy_media,
+            project_store::save_project_json_native,
+            project_store::list_projects_native,
+            project_store::delete_project_native,
+            project_store::list_project_backups_native,
+            project_store::restore_project_backup_native,
+            project_store::save_preset_native,
+            project_store::save_binary_to_managed_subdir,
+            project_store::register_exported_preview_stream,
+            stock_media::save_encrypted_pixabay_key,
+            stock_media::get_pixabay_key_status,
+            stock_media::delete_pixabay_key,
+            stock_media::search_pixabay_stock,
+            stock_media::download_stock_media_to_project
         ])
-        .setup(|_app| {
-            // Ensure default Winecut directories exist on startup
-            let _ = fs::create_dir_all("D:\\Editor\\downloads");
-            let _ = fs::create_dir_all("D:\\Editor\\cache\\projects");
-            let _ = fs::create_dir_all("D:\\Editor\\cache\\media");
+        .setup(|app| {
+            // Restore directory authorization when bootstrap config already exists;
+            // never hardcode D:\Editor on first launch before the user picks ApplicationData.
+            if let Ok(Some(cfg)) = storage_manager::read_bootstrap_config(app.handle()) {
+                if cfg.setup_completed {
+                    use tauri::Manager;
+                    let auth = app.state::<AuthorizedDirectoriesState>();
+                    if let Some(ref root) = cfg.data_root {
+                        let root_path = Path::new(root);
+                        auth.allow_dir(root_path);
+                        let _ = storage_manager::ensure_application_data_tree(root_path);
+                    }
+                    if let Some(ref exp) = cfg.export_root {
+                        auth.allow_dir(Path::new(exp));
+                    }
+                    if let Some(ref stk) = cfg.stock_media_root {
+                        auth.allow_dir(Path::new(stk));
+                    }
+                }
+            }
             Ok(())
         })
         .run(tauri::generate_context!())

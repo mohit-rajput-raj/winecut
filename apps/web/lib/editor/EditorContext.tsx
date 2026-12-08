@@ -35,9 +35,11 @@ import {
 } from './canvas-layout';
 import { DEFAULT_MASK_CONFIG } from './engine/masks';
 import { getCurveDurationMultiplier, mapTimelineToSourceOffset } from './engine/velocity';
+import { clampPctRect, getSlotRectsFromFramer, resolvePipStyle } from './engine/framer';
+import { seedAssetWaveform } from './media-index/waveform-decoder';
 import type { StickerPresetDef, TextStyleTemplate } from './presets/bundles';
 
-export type SidebarTabId = 'media' | 'text' | 'stickers' | 'audio' | 'effects' | 'skills' | 'export';
+export type SidebarTabId = 'media' | 'stock' | 'text' | 'stickers' | 'audio' | 'effects' | 'skills' | 'export';
 
 interface EditorContextType {
   project: EditorProject;
@@ -119,7 +121,7 @@ interface EditorContextType {
   addTextClip: (textPreset?: string) => void;
   addRichTextClip: (template: TextStyleTemplate, options?: { timelineStart?: number; trackId?: string; x?: number; y?: number }) => void;
   addStickerClip: (sticker: StickerPresetDef, options?: { timelineStart?: number; trackId?: string; x?: number; y?: number }) => void;
-  importMediaAsset: (asset: MediaAsset, rawFileBlob?: Blob) => void;
+  importMediaAsset: (asset: MediaAsset) => void;
   extractAudioFromClip: (clipId: string) => void;
   
   // Track operations & Auto-generation
@@ -146,7 +148,7 @@ interface EditorContextType {
   updateFramerBox: (boxId: 'top' | 'bottom', updates: Partial<FramerBox>, options?: { skipHistory?: boolean; coalesceKey?: string }) => void;
   applyFramerToTimeline: () => void;
   sendClipperToEditor: () => Promise<void>;
-  saveNow: () => Promise<void>;
+  saveNow: (createBackup?: boolean) => Promise<void>;
 }
 
 const EditorContext = createContext<EditorContextType | null>(null);
@@ -155,7 +157,6 @@ export function EditorProvider({ children }: { children: React.ReactNode }) {
   const {
     activeProject,
     saveProjectSnapshot,
-    cacheAssetForActiveProject,
     switchActiveProjectMode,
     settings: appSettings,
   } = useWorkspace();
@@ -204,8 +205,8 @@ export function EditorProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
-  const saveNow = useCallback(async () => {
-    await saveProjectSnapshot(buildSnapshot());
+  const saveNow = useCallback(async (createBackup = false) => {
+    await saveProjectSnapshot(buildSnapshot(), createBackup);
   }, [buildSnapshot, saveProjectSnapshot]);
 
   // Debounced auto-save whenever project or framerSettings changes
@@ -225,6 +226,43 @@ export function EditorProvider({ children }: { children: React.ReactNode }) {
 
     return () => clearTimeout(timer);
   }, [project, framerSettings, appSettings.autoSaveIntervalMs, saveProjectSnapshot]);
+
+  // Seed precomputed native disk waveforms and sync external relink/proxy changes into open project
+  const lastExternalSigRef = useRef<string>('');
+  useEffect(() => {
+    for (const asset of project.mediaLibrary) {
+      if (asset.waveformPeaks && asset.waveformPeaks.length > 0) {
+        seedAssetWaveform(asset.id, asset.waveformPeaks, asset.duration);
+      }
+    }
+  }, [project.mediaLibrary]);
+
+  useEffect(() => {
+    if (!activeProject || activeProject.id !== projectRef.current.id) return;
+    const extSig = activeProject.mediaLibrary
+      .map(
+        (a) =>
+          `${a.id}:${a.url}:${a.proxyUrl || ''}:${a.useProxyForPreview ? 1 : 0}:${a.missing ? 1 : 0}:${a.cachedFilePath || ''}`
+      )
+      .join('|');
+    if (!lastExternalSigRef.current) {
+      lastExternalSigRef.current = extSig;
+      return;
+    }
+    if (extSig !== lastExternalSigRef.current) {
+      lastExternalSigRef.current = extSig;
+      const byId = new Map(activeProject.mediaLibrary.map((a) => [a.id, a]));
+      setProject((prev) => {
+        const nextLib = prev.mediaLibrary.map((a) => byId.get(a.id) || a);
+        const next = {
+          ...prev,
+          mediaLibrary: nextLib,
+        };
+        projectRef.current = next;
+        return next;
+      });
+    }
+  }, [activeProject]);
 
   // Flush final snapshot cleanly on unmount so leaving workspace never drops last edit
   useEffect(() => {
@@ -1253,31 +1291,22 @@ export function EditorProvider({ children }: { children: React.ReactNode }) {
     }, { label: `Move clip ${direction}` });
   }, [selectedClipId, commitProjectEdit]);
 
-  // Import external media asset and persist binary into D:\Editor\cache\media
-  const importMediaAsset = useCallback((asset: MediaAsset, rawFileBlob?: Blob) => {
+  // Import native filesystem media asset cleanly (no raw binary duplication in JS/IndexedDB)
+  const importMediaAsset = useCallback((asset: MediaAsset) => {
+    if (asset.waveformPeaks && asset.waveformPeaks.length > 0) {
+      seedAssetWaveform(asset.id, asset.waveformPeaks, asset.duration);
+    }
     const nextProj: EditorProject = {
       ...projectRef.current,
       thumbnailUrl: projectRef.current.thumbnailUrl || asset.thumbnailUrl,
-      mediaLibrary: [asset, ...projectRef.current.mediaLibrary],
+      mediaLibrary: [
+        asset,
+        ...projectRef.current.mediaLibrary.filter((a) => a.id !== asset.id),
+      ],
     };
     projectRef.current = nextProj;
     setProject(nextProj);
-
-    if (rawFileBlob) {
-      cacheAssetForActiveProject(asset.id, asset.name, rawFileBlob).then((cachedPath) => {
-        if (cachedPath) {
-          const updated: EditorProject = {
-            ...projectRef.current,
-            mediaLibrary: projectRef.current.mediaLibrary.map(a =>
-              a.id === asset.id ? { ...a, cachedFilePath: cachedPath, mimeType: rawFileBlob.type } : a
-            ),
-          };
-          projectRef.current = updated;
-          setProject(updated);
-        }
-      });
-    }
-  }, [cacheAssetForActiveProject]);
+  }, []);
 
   // Extract Audio from Video Clip
   const extractAudioFromClip = useCallback((clipId: string) => {
@@ -1693,15 +1722,45 @@ export function EditorProvider({ children }: { children: React.ReactNode }) {
         duration: 4,
         transform: {
           x: options?.x ?? 0,
-          y: options?.y ?? 20,
+          y: options?.y ?? (template.anchorPoint ? 0 : 20),
           scale: 1,
           rotation: 0,
           opacity: 1,
         },
         effects: [],
-        animations: template.inAnim
-          ? { in: { presetId: template.inAnim, duration: 0.45, intensity: 1 } }
-          : undefined,
+        animations: {
+          ...(template.inAnim
+            ? {
+                in: {
+                  presetId: template.inAnim,
+                  duration: template.inDuration ?? 0.45,
+                  intensity: 1,
+                  easing: template.inEasing,
+                  split: template.inSplit,
+                  order: template.inOrder,
+                  stagger: template.inStagger,
+                },
+              }
+            : {}),
+          ...(template.outAnim
+            ? {
+                out: {
+                  presetId: template.outAnim,
+                  duration: template.outDuration ?? 0.4,
+                  intensity: 1,
+                },
+              }
+            : {}),
+          ...(template.middleAnim
+            ? {
+                middle: {
+                  presetId: template.middleAnim,
+                  duration: template.middleDuration ?? 1.6,
+                  intensity: 1,
+                },
+              }
+            : {}),
+        },
         volume: 0,
         muted: true,
         fadeIn: 0.2,
@@ -1712,14 +1771,33 @@ export function EditorProvider({ children }: { children: React.ReactNode }) {
         fontSize: template.fontSize,
         fontFamily: template.fontFamily,
         fontWeight: template.fontWeight,
+        fontItalic: template.fontItalic,
         strokeWidth: template.strokeWidth,
         strokeColor: template.strokeColor,
         shadowBlur: template.shadowBlur,
         shadowColor: template.shadowColor,
+        shadowOffsetX: template.shadowOffsetX,
+        shadowOffsetY: template.shadowOffsetY,
+        glowColor: template.glowColor,
+        glowBlur: template.glowBlur,
         bgPadding: template.bgPadding,
         bgRadius: template.bgRadius,
+        boxBorderColor: template.boxBorderColor,
+        boxBorderWidth: template.boxBorderWidth,
         letterSpacing: template.letterSpacing,
+        lineHeight: template.lineHeight,
+        textAlign: template.textAlign,
+        textCase: template.textCase,
         gradientColors: template.gradientColors,
+        textGradient: template.textGradient,
+        bgGradient: template.bgGradient,
+        anchorPoint: template.anchorPoint,
+        templateId: template.id,
+        templateCategory: template.category,
+        templateAttribution: template.attribution,
+        motionElements: template.motionElements
+          ? template.motionElements.map((el) => ({ ...el }))
+          : undefined,
       };
 
       const finalTracks = updatedTracks.map(t =>
@@ -2020,108 +2098,190 @@ export function EditorProvider({ children }: { children: React.ReactNode }) {
       const videoTracks = prev.timeline.tracks.filter(t => t.type === 'video');
       if (videoTracks.length === 0) return prev;
 
-      const mainTrack = videoTracks[0];
-      if (!mainTrack) return prev;
-      const baseClip = mainTrack.clips.find(c => c.type === 'video');
+      // Locate primary video clip across any video track (preferring track-v1)
+      const sourceTrack =
+        videoTracks.find(t => t.id === MAIN_VIDEO_TRACK_ID && t.clips.some(c => c.type === 'video')) ??
+        videoTracks.find(t => t.clips.some(c => c.type === 'video' && !c.id.startsWith('clip-bottom-speaker-'))) ??
+        videoTracks.find(t => t.clips.some(c => c.type === 'video'));
+      if (!sourceTrack) return prev;
+
+      const baseClip =
+        sourceTrack.clips.find(c => c.type === 'video' && !c.id.startsWith('clip-bottom-speaker-')) ??
+        sourceTrack.clips.find(c => c.type === 'video');
       if (!baseClip) return prev;
 
-      let updatedTracks = [...prev.timeline.tracks];
-      let secondaryTrackIndex = updatedTracks.findIndex(t => t.id === 'track-v2' || (t.type === 'video' && t.id !== mainTrack.id));
-      let secondaryTrackId = 'track-v2';
+      const cleanBaseName = baseClip.name.replace(
+        /\s*\((Top Speaker|Bottom Speaker|Main Cam|PIP Cam|Solo Crop)\)$/i,
+        '',
+      );
+      const { topSlot, bottomSlot } = getSlotRectsFromFramer(fs);
+      const isPip = fs.layout === 'pip';
+      const isSingle = fs.layout === 'single' || !bottomSlot;
+      const pipStyle = resolvePipStyle(fs);
 
-      if (secondaryTrackIndex === -1) {
+      let updatedTracks = [...prev.timeline.tracks];
+
+      // Lower visual track holds Top Speaker / Main Cam / Solo Crop (track-v1 when available)
+      const lowerTrack =
+        updatedTracks.find(t => t.id === MAIN_VIDEO_TRACK_ID) ?? sourceTrack;
+      const lowerTrackId = lowerTrack.id;
+
+      // Upper overlay track MUST be strictly distinct from lowerTrackId so overlay never overwrites main
+      let upperTrackIndex = updatedTracks.findIndex(
+        t => t.id === 'track-v2' && t.id !== lowerTrackId,
+      );
+      if (upperTrackIndex === -1) {
+        upperTrackIndex = updatedTracks.findIndex(
+          t => t.type === 'video' && t.id !== lowerTrackId,
+        );
+      }
+      let upperTrackId = 'track-v2';
+      if (upperTrackIndex === -1 && !isSingle) {
+        const newId = lowerTrackId === 'track-v2' ? 'track-v2-overlay' : 'track-v2';
+        upperTrackId = newId;
         const newTrack: Track = {
-          id: 'track-v2',
-          name: 'Overlay (Bottom Speaker)',
+          id: newId,
+          name: isPip ? 'Overlay (PIP Cam)' : 'Overlay (Bottom Speaker)',
           type: 'video',
           muted: false,
           locked: false,
           visible: true,
           clips: [],
         };
-        const mainIdx = updatedTracks.findIndex(t => t.id === mainTrack.id);
-        if (mainIdx !== -1) {
-          updatedTracks.splice(mainIdx, 0, newTrack);
-          secondaryTrackIndex = mainIdx;
+        const lowerIdx = updatedTracks.findIndex(t => t.id === lowerTrackId);
+        if (lowerIdx !== -1) {
+          updatedTracks.splice(lowerIdx, 0, newTrack);
+          upperTrackIndex = lowerIdx;
         } else {
-          updatedTracks.push(newTrack);
-          secondaryTrackIndex = updatedTracks.length - 1;
+          updatedTracks.unshift(newTrack);
+          upperTrackIndex = 0;
         }
-      } else {
-        const found = updatedTracks[secondaryTrackIndex];
-        if (found) secondaryTrackId = found.id;
+      } else if (upperTrackIndex !== -1) {
+        const found = updatedTracks[upperTrackIndex];
+        if (found) upperTrackId = found.id;
       }
 
-      // Top speaker: scale & position for top half of 9:16 screen
-      const topScale = Math.max(1.2, 100 / Math.max(25, fs.topBox.width));
-      const topOffsetY = -240;
-      const topOffsetX = (50 - (fs.topBox.x + fs.topBox.width / 2)) * 3.5;
+      const mainCrop = isPip ? clampPctRect(fs.bottomBox) : clampPctRect(fs.topBox);
+      const mainSlot = isPip ? bottomSlot! : topSlot;
+      const mainLabel = isPip ? 'Main Cam' : isSingle ? 'Solo Crop' : 'Top Speaker';
 
-      const updatedMainClips = mainTrack.clips.map(c => {
-        if (c.id === baseClip.id) {
-          return {
-            ...c,
-            name: `${c.name} (Top Speaker)`,
-            transform: {
-              ...c.transform,
-              scale: Number((topScale * 0.85).toFixed(2)),
-              x: Number(topOffsetX.toFixed(1)),
-              y: topOffsetY,
-            },
-          };
-        }
-        return c;
-      });
-
-      // Bottom speaker: scale & position for bottom half of 9:16 screen
-      const bottomScale = Math.max(1.2, 100 / Math.max(25, fs.bottomBox.width));
-      const bottomOffsetY = 240;
-      const bottomOffsetX = (50 - (fs.bottomBox.x + fs.bottomBox.width / 2)) * 3.5;
-
-      const bottomClip: TimelineClip = {
+      const mainClipUpdated: TimelineClip = {
         ...baseClip,
-        id: `clip-bottom-speaker-${Date.now()}`,
-        trackId: secondaryTrackId,
-        name: `${baseClip.name} (Bottom Speaker)`,
+        trackId: lowerTrackId,
+        name: `${cleanBaseName} (${mainLabel})`,
+        sourceCrop: mainCrop,
+        slotRect: mainSlot,
+        slotFitMode: 'cover',
+        borderRadius: undefined,
+        borderRadiusPct: undefined,
+        borderWidth: undefined,
+        borderColor: undefined,
+        neonGlowColor: undefined,
+        neonGlowIntensity: undefined,
+        dividerBelow:
+          !isPip && !isSingle && fs.dividerWidth > 0
+            ? { width: fs.dividerWidth, color: fs.dividerColor }
+            : undefined,
         transform: {
           ...baseClip.transform,
-          scale: Number((bottomScale * 0.85).toFixed(2)),
-          x: Number(bottomOffsetX.toFixed(1)),
-          y: bottomOffsetY,
+          x: 0,
+          y: 0,
+          scale: 1,
+          rotation: 0,
+          opacity: baseClip.transform.opacity ?? 1,
         },
       };
 
-      const targetSecTrack = updatedTracks[secondaryTrackIndex];
-      const existingSecClips = targetSecTrack ? targetSecTrack.clips : [];
-      const updatedSecondaryClips = [
-        ...existingSecClips.filter(c => c.timelineStart !== baseClip.timelineStart),
-        bottomClip
-      ].sort((a, b) => a.timelineStart - b.timelineStart);
+      const existingLowerOther = lowerTrack.clips.filter(
+        c => c.id !== baseClip.id && !c.id.startsWith('clip-bottom-speaker-'),
+      );
+      const updatedLowerClips = [...existingLowerOther, mainClipUpdated].sort(
+        (a, b) => a.timelineStart - b.timelineStart,
+      );
+
+      const targetUpperTrack =
+        upperTrackIndex !== -1 ? updatedTracks[upperTrackIndex] : undefined;
+      const existingUpperOther = (targetUpperTrack ? targetUpperTrack.clips : []).filter(
+        c =>
+          c.id !== baseClip.id &&
+          !c.id.startsWith('clip-bottom-speaker-') &&
+          Math.abs(c.timelineStart - baseClip.timelineStart) > 0.05,
+      );
+
+      let updatedUpperClips = existingUpperOther;
+      if (!isSingle && bottomSlot) {
+        const overlayCrop = isPip ? clampPctRect(fs.topBox) : clampPctRect(fs.bottomBox);
+        const overlaySlot = isPip ? topSlot : bottomSlot;
+        const overlayLabel = isPip ? 'PIP Cam' : 'Bottom Speaker';
+        const overlayClip: TimelineClip = {
+          ...baseClip,
+          id: `clip-bottom-speaker-${Date.now()}`,
+          trackId: upperTrackId,
+          name: `${cleanBaseName} (${overlayLabel})`,
+          muted: true,
+          sourceCrop: overlayCrop,
+          slotRect: overlaySlot,
+          slotFitMode: 'cover',
+          borderRadius: undefined,
+          borderRadiusPct: isPip ? pipStyle.radiusPct : undefined,
+          borderWidth: isPip ? pipStyle.borderWidth : undefined,
+          borderColor: isPip ? pipStyle.borderColor : undefined,
+          neonGlowColor: isPip && pipStyle.neonGlow > 0 ? pipStyle.borderColor : undefined,
+          neonGlowIntensity: isPip ? pipStyle.neonGlow : undefined,
+          dividerBelow: undefined,
+          transform: {
+            ...baseClip.transform,
+            x: 0,
+            y: 0,
+            scale: 1,
+            rotation: 0,
+            opacity: baseClip.transform.opacity ?? 1,
+          },
+        };
+        updatedUpperClips = [...existingUpperOther, overlayClip].sort(
+          (a, b) => a.timelineStart - b.timelineStart,
+        );
+      }
 
       updatedTracks = updatedTracks.map(t => {
-        if (t.id === mainTrack.id) {
-          return { ...t, name: 'Main Video (Top Speaker)', clips: updatedMainClips };
+        if (t.id === lowerTrackId) {
+          return {
+            ...t,
+            visible: true,
+            name: isPip ? 'Main Video (Background)' : isSingle ? 'Main Video' : 'Main Video (Top Speaker)',
+            clips: updatedLowerClips,
+          };
         }
-        if (t.id === secondaryTrackId) {
-          return { ...t, name: 'Overlay (Bottom Speaker)', clips: updatedSecondaryClips };
+        if (upperTrackIndex !== -1 && t.id === upperTrackId) {
+          return {
+            ...t,
+            visible: true,
+            name: isPip ? 'Overlay (PIP Cam)' : 'Overlay (Bottom Speaker)',
+            clips: updatedUpperClips,
+          };
         }
         return t;
       });
+
+      const dims =
+        fs.targetAspectRatio === '1:1'
+          ? { aspectRatio: '1:1' as AspectRatio, width: 1080, height: 1080 }
+          : fs.targetAspectRatio === '4:5'
+            ? { aspectRatio: '4:5' as AspectRatio, width: 1080, height: 1350 }
+            : { aspectRatio: '9:16' as AspectRatio, width: 1080, height: 1920 };
 
       return {
         ...prev,
         settings: {
           ...prev.settings,
-          aspectRatio: '9:16',
-          width: 1080,
-          height: 1920,
+          ...dims,
         },
         timeline: {
           ...prev.timeline,
           tracks: updatedTracks,
         },
       };
-    }, { label: 'Apply dual-speaker split layout' });
+    }, { label: 'Apply frame split layout to timeline' });
 
     setActiveMonitorTab('video');
   }, [commitProjectEdit]);

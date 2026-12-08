@@ -187,6 +187,53 @@ export function getTransitionVisualPair(
         inOpacity: p >= 0.45 ? 1 : 0.35,
       };
     }
+    case 'blur-dissolve': {
+      const peak = Math.sin(p * Math.PI);
+      return {
+        ...base,
+        outOpacity: 1 - smooth,
+        inOpacity: smooth,
+        outBlur: peak * 18,
+        inBlur: peak * 18,
+      };
+    }
+    case 'light-sweep': {
+      const peak = Math.sin(p * Math.PI);
+      return {
+        ...base,
+        outOpacity: 1 - smooth,
+        inOpacity: smooth,
+        flashAlpha: peak * 0.78,
+      };
+    }
+    case 'ink': {
+      const rPct = Math.round(smooth * 135);
+      return {
+        ...base,
+        inClipPath: `circle(${rPct}% at 50% 50%)`,
+        inOpacity: Math.min(1, p * 1.4),
+      };
+    }
+    case 'flip':
+      return {
+        ...base,
+        outScale: p < 0.5 ? Math.max(0.05, 1 - p * 2) : 0.05,
+        inScale: p >= 0.5 ? Math.max(0.05, (p - 0.5) * 2) : 0.05,
+        outOpacity: p < 0.5 ? 1 : 0,
+        inOpacity: p >= 0.5 ? 1 : 0,
+      };
+    case 'strips': {
+      const pct = Math.round((1 - smooth) * 100);
+      return { ...base, inClipPath: `inset(0 ${pct}% 0 0)` };
+    }
+    case 'luma': {
+      const pct = Math.round((1 - smooth) * 100);
+      return {
+        ...base,
+        inClipPath: `inset(0 0 0 ${pct}%)`,
+        inBlur: Math.sin(p * Math.PI) * 6,
+      };
+    }
     default:
       return { ...base, outOpacity: 1 - smooth, inOpacity: smooth };
   }

@@ -43,6 +43,37 @@ export function getCachedWaveform(assetId: string): WaveformPeakData | undefined
 }
 
 /**
+ * Seeds waveform peaks extracted natively on disk (ApplicationData/Waveforms/*.peaks.json)
+ * so large multi-GB videos never fetch/decode whole files in browser RAM.
+ */
+export function seedAssetWaveform(
+  assetId: string,
+  peaksArray: number[],
+  duration: number,
+  sampleRatePerSec = 50
+): WaveformPeakData | null {
+  if (!assetId || !peaksArray || peaksArray.length === 0) return null;
+  const existing = peakCache.get(assetId);
+  if (existing && existing.peaks.length === peaksArray.length) {
+    return existing;
+  }
+  const peaks = new Float32Array(peaksArray.length);
+  for (let i = 0; i < peaksArray.length; i++) {
+    const v = peaksArray[i] ?? 0;
+    peaks[i] = Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0;
+  }
+  const data: WaveformPeakData = {
+    assetId,
+    sampleRatePerSec,
+    duration: Math.max(0.1, duration),
+    peaks,
+  };
+  peakCache.set(assetId, data);
+  notifyAsset(assetId);
+  return data;
+}
+
+/**
  * Decodes genuine audio channel PCM amplitudes into a compact 120Hz peak envelope per assetId.
  */
 export async function requestAssetWaveform(

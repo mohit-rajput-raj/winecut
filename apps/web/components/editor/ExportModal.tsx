@@ -33,14 +33,28 @@ import {
   mapTimelineToSourceOffset,
 } from '../../lib/editor/engine/velocity';
 import {
+  computeCornerRadiusPx,
+  computeCropToSlotCoverRect,
+  getSlotRectsFromFramer,
+  resolvePipStyle,
+} from '../../lib/editor/engine/framer';
+import {
   findActiveTransitionAtTime,
   getTransitionVisualPair,
 } from '../../lib/editor/engine/transitions';
 import {
-  renderRichTextToCanvas,
   renderSvgStickerToCanvas,
 } from '../../lib/editor/engine/export-raster';
-import { isTauriRuntime, normalizeJoin, openPathInExplorer, saveExportedVideoToDisk } from '../../lib/workspace/storage';
+import { ensureFontsLoadedForClips } from '../../lib/editor/engine/font-manager';
+import { renderTextClipOnCanvas } from '../../lib/editor/engine/text-renderer';
+import {
+  isTauriRuntime,
+  normalizeJoin,
+  openPathInExplorer,
+  registerExportedPreviewStream,
+  saveExportedVideoToDisk,
+  selectDirectoryDialog,
+} from '../../lib/workspace/storage';
 import { Button } from '../ui/button';
 import { Badge } from '../ui/badge';
 import { 
@@ -52,7 +66,6 @@ import {
   Check, 
   Copy, 
   Terminal, 
-  Sparkles, 
   Film,
   ExternalLink,
   AlertCircle
@@ -259,6 +272,8 @@ export function ExportModal({ isOpen, onClose }: ExportModalProps) {
 
   const [customSaveFolder, setCustomSaveFolder] = useState<string | null>(null);
   const [customFileName, setCustomFileName] = useState<string | null>(null);
+  const [sessionEpochSec, setSessionEpochSec] = useState<number>(() => Math.floor(Date.now() / 1000));
+  const [showTechLog, setShowTechLog] = useState<boolean>(false);
 
   const primaryVideoClip = useMemo(
     () => project.timeline.tracks.flatMap((t) => t.clips).find((c) => c.type === 'video' && c.assetId),
@@ -282,18 +297,19 @@ export function ExportModal({ isOpen, onClose }: ExportModalProps) {
   );
   const codecMeta = useMemo(() => getCodecPresetMeta(codecProfile), [codecProfile]);
 
-  const saveFolderPath = customSaveFolder ?? (settings.downloadsPath || 'D:\\Editor\\downloads');
-  const defaultCleanName = (project.name || 'Winecut_Video')
+  const saveFolderPath = customSaveFolder ?? (settings.downloadsPath || settings.backupsPath || '');
+  const defaultCleanName = (project.name || 'Video')
     .replace(/[^a-zA-Z0-9_-]/g, '_')
     .replace(/_+/g, '_');
   const rawFileName =
-    customFileName ?? `${defaultCleanName}_${resolvedDims.width}x${resolvedDims.height}_${fps}fps.${codecMeta.extension}`;
+    customFileName ?? `${defaultCleanName}_${sessionEpochSec}_winecut.${codecMeta.extension}`;
   const fileName = replaceFileExtension(rawFileName, codecMeta.extension);
 
   const [exportState, setExportState] = useState<'idle' | 'rendering' | 'finished' | 'error'>('idle');
   const [progress, setProgress] = useState<number>(0);
   const [statusMessage, setStatusMessage] = useState<string>('');
   const [exportedBlobUrl, setExportedBlobUrl] = useState<string | null>(null);
+  const [exportedStreamUrl, setExportedStreamUrl] = useState<string | null>(null);
   const [savedDiskPath, setSavedDiskPath] = useState<string | null>(null);
   const [ffmpegCommand, setFfmpegCommand] = useState<string>('');
   const [exportWarning, setExportWarning] = useState<string | null>(null);
@@ -304,10 +320,17 @@ export function ExportModal({ isOpen, onClose }: ExportModalProps) {
 
   useEffect(() => {
     cancelFlagRef.current = !isOpen;
-    if (isOpen && isTauriRuntime()) {
-      invoke<FfmpegCapabilities>('get_ffmpeg_capabilities')
-        .then(setCapabilities)
-        .catch(() => {});
+    if (isOpen) {
+      const timer = setTimeout(() => {
+        setSessionEpochSec(Math.floor(Date.now() / 1000));
+        setShowTechLog(false);
+      }, 0);
+      if (isTauriRuntime()) {
+        invoke<FfmpegCapabilities>('get_ffmpeg_capabilities')
+          .then(setCapabilities)
+          .catch(() => {});
+      }
+      return () => clearTimeout(timer);
     }
   }, [isOpen]);
 
@@ -320,6 +343,8 @@ export function ExportModal({ isOpen, onClose }: ExportModalProps) {
       URL.revokeObjectURL(exportedBlobUrl);
       setExportedBlobUrl(null);
     }
+    setExportedStreamUrl(null);
+    setCustomFileName(null);
     setExportState('idle');
     setProgress(0);
     setSavedDiskPath(null);
@@ -331,16 +356,14 @@ export function ExportModal({ isOpen, onClose }: ExportModalProps) {
 
   const handleBrowseFolder = async () => {
     try {
-      if ('showDirectoryPicker' in window) {
-        // @ts-ignore
-        const dirHandle = await window.showDirectoryPicker();
-        if (dirHandle?.name) {
-          setCustomSaveFolder(`D:\\Editor\\${dirHandle.name}`);
-          return;
-        }
+      const picked = await selectDirectoryDialog({
+        title: 'Choose Export Output Folder',
+        defaultPath: saveFolderPath || undefined,
+        saveAsExportDir: true,
+      });
+      if (picked) {
+        setCustomSaveFolder(picked);
       }
-      const custom = prompt('Enter destination folder path:', saveFolderPath);
-      if (custom) setCustomSaveFolder(custom.trim());
     } catch {
       // cancelled
     }
@@ -382,7 +405,7 @@ export function ExportModal({ isOpen, onClose }: ExportModalProps) {
             encoderSpeed,
             verifyAfterExport,
           },
-          cachePath: settings.cachePath || 'D:\\Editor\\cache',
+          cachePath: settings.cachePath || saveFolderPath,
           saveFolderPath,
           fullSavePath,
           onProgress: (pct, msg) => {
@@ -399,9 +422,11 @@ export function ExportModal({ isOpen, onClose }: ExportModalProps) {
         setFfmpegCommand(res.ffmpegCommand);
         setSavedDiskPath(res.savedPath);
         setValidationReport(res.validation ?? null);
+        const streamPreview = await registerExportedPreviewStream(res.savedPath);
+        setExportedStreamUrl(streamPreview);
         setProgress(100);
         setExportState('finished');
-        setStatusMessage(`Exported verified ${res.actualWidth}x${res.actualHeight} @ ${fps}fps -> ${res.savedPath}`);
+        setStatusMessage(`Exported ${res.actualWidth}×${res.actualHeight} @ ${fps}fps`);
         return;
       } catch (ffErr: unknown) {
         const msg = ffErr instanceof Error ? ffErr.message : String(ffErr);
@@ -435,8 +460,14 @@ export function ExportModal({ isOpen, onClose }: ExportModalProps) {
       const videoElementsByClip = new Map<string, HTMLVideoElement>();
       const imageElementsByClip = new Map<string, HTMLImageElement>();
       const stickerCanvasesByClip = new Map<string, HTMLCanvasElement>();
-      const richTextCanvasesByClip = new Map<string, HTMLCanvasElement>();
       const webglProc = new WebGL2LayerProcessor();
+
+      const allFallbackTextClips = project.timeline.tracks
+        .filter((t) => t.type === 'text' && t.visible)
+        .flatMap((t) => t.clips);
+      if (allFallbackTextClips.length > 0) {
+        await ensureFontsLoadedForClips(allFallbackTextClips);
+      }
 
       for (const track of project.timeline.tracks) {
         for (const clip of track.clips) {
@@ -448,8 +479,7 @@ export function ExportModal({ isOpen, onClose }: ExportModalProps) {
             stickerCanvasesByClip.set(clip.id, stCanvas);
             continue;
           }
-          if (clip.type === 'text' && clip.textContent) {
-            richTextCanvasesByClip.set(clip.id, renderRichTextToCanvas(clip, exportH));
+          if (clip.type === 'text') {
             continue;
           }
           if (!clip.assetId) continue;
@@ -528,19 +558,77 @@ export function ExportModal({ isOpen, onClose }: ExportModalProps) {
 
             const vw = shadedSource instanceof HTMLVideoElement ? (shadedSource.videoWidth || 1920) : shadedSource.width;
             const vh = shadedSource instanceof HTMLVideoElement ? (shadedSource.videoHeight || 1080) : shadedSource.height;
-            const topH = Math.round(framerSettings.splitRatio * exportH);
-            const btmH = exportH - topH;
+            const { topSlot, bottomSlot } = getSlotRectsFromFramer(framerSettings);
 
-            const tb = framerSettings.topBox;
-            ctx.drawImage(shadedSource, (tb.x / 100) * vw, (tb.y / 100) * vh, Math.max(1, (tb.width / 100) * vw), Math.max(1, (tb.height / 100) * vh), 0, 0, exportW, topH);
+            const drawFramerSlot = (
+              cropBox: { x: number; y: number; width: number; height: number },
+              slotPct: { x: number; y: number; width: number; height: number },
+              rounded = false,
+            ) => {
+              const dx = (slotPct.x / 100) * exportW;
+              const dy = (slotPct.y / 100) * exportH;
+              const dw = (slotPct.width / 100) * exportW;
+              const dh = (slotPct.height / 100) * exportH;
+              const r = computeCropToSlotCoverRect(vw, vh, cropBox, dx, dy, dw, dh, 'cover');
+              const pipStyle = resolvePipStyle(framerSettings);
+              const rad = rounded ? computeCornerRadiusPx(dw, dh, pipStyle.radiusPct) : 0;
+              const glowBlur = rounded && pipStyle.neonGlow > 0 ? (pipStyle.neonGlow / 100) * 32 * (exportH / 960) : 0;
 
-            const bb = framerSettings.bottomBox;
-            ctx.drawImage(shadedSource, (bb.x / 100) * vw, (bb.y / 100) * vh, Math.max(1, (bb.width / 100) * vw), Math.max(1, (bb.height / 100) * vh), 0, topH, exportW, btmH);
+              if (rounded && glowBlur > 0) {
+                ctx.save();
+                ctx.shadowColor = pipStyle.borderColor;
+                ctx.shadowBlur = glowBlur;
+                ctx.fillStyle = pipStyle.borderColor;
+                ctx.beginPath();
+                if (rad > 0) ctx.roundRect(dx, dy, dw, dh, rad);
+                else ctx.rect(dx, dy, dw, dh);
+                ctx.fill();
+                ctx.restore();
+              }
 
-            if (framerSettings.dividerWidth > 0) {
-              const divPx = framerSettings.dividerWidth * (exportH / 720);
-              ctx.fillStyle = framerSettings.dividerColor || '#000000';
-              ctx.fillRect(0, topH - divPx / 2, exportW, divPx);
+              ctx.save();
+              if (rounded && rad > 0) {
+                ctx.beginPath();
+                ctx.roundRect(dx, dy, dw, dh, rad);
+                ctx.clip();
+              }
+              ctx.drawImage(shadedSource, r.sx, r.sy, r.sw, r.sh, r.dx, r.dy, r.dw, r.dh);
+              ctx.restore();
+              if (rounded && (pipStyle.borderWidth > 0 || glowBlur > 0)) {
+                ctx.save();
+                ctx.strokeStyle = pipStyle.borderColor;
+                ctx.lineWidth = Math.max(pipStyle.borderWidth > 0 ? 1.5 : 0, pipStyle.borderWidth * (exportH / 720));
+                if (glowBlur > 0) {
+                  ctx.shadowColor = pipStyle.borderColor;
+                  ctx.shadowBlur = glowBlur;
+                }
+                ctx.beginPath();
+                if (rad > 0) ctx.roundRect(dx, dy, dw, dh, rad);
+                else ctx.rect(dx, dy, dw, dh);
+                ctx.stroke();
+                ctx.restore();
+              }
+            };
+
+            if (framerSettings.layout === 'pip' && bottomSlot) {
+              drawFramerSlot(framerSettings.bottomBox, bottomSlot, false);
+              drawFramerSlot(framerSettings.topBox, topSlot, true);
+            } else {
+              if (bottomSlot) {
+                drawFramerSlot(framerSettings.bottomBox, bottomSlot, false);
+              }
+              drawFramerSlot(framerSettings.topBox, topSlot, false);
+              if (bottomSlot && framerSettings.dividerWidth > 0) {
+                const divPx = framerSettings.dividerWidth * (exportH / 720);
+                ctx.fillStyle = framerSettings.dividerColor || '#000000';
+                if (framerSettings.layout === 'horizontal_split') {
+                  const splitX = (topSlot.width / 100) * exportW;
+                  ctx.fillRect(splitX - divPx / 2, 0, divPx, exportH);
+                } else {
+                  const splitY = (topSlot.height / 100) * exportH;
+                  ctx.fillRect(0, splitY - divPx / 2, exportW, divPx);
+                }
+              }
             }
           }
         }
@@ -623,8 +711,101 @@ export function ExportModal({ isOpen, onClose }: ExportModalProps) {
                 : mediaEl;
 
             const br = (clip.borderRadius || 0) * scaleRatioX;
-            const bw = (clip.borderWidth || 0) * scaleRatioX;
+            const bw = (clip.borderWidth || 0) * (exportH / 720);
             const bc = clip.borderColor || '#ffffff';
+            const neonPct = clip.neonGlowIntensity || 0;
+            const neonCol = clip.neonGlowColor || bc;
+
+            if (clip.sourceCrop && clip.slotRect) {
+              const slotX = (clip.slotRect.x / 100) * exportW;
+              const slotY = (clip.slotRect.y / 100) * exportH;
+              const slotW = (clip.slotRect.width / 100) * exportW;
+              const slotH = (clip.slotRect.height / 100) * exportH;
+              const srcW = renderedSource instanceof HTMLCanvasElement ? renderedSource.width : mediaW;
+              const srcH = renderedSource instanceof HTMLCanvasElement ? renderedSource.height : mediaH;
+              const slotRad = computeCornerRadiusPx(slotW, slotH, clip.borderRadiusPct, br);
+              const glowPx = neonPct > 0 ? (neonPct / 100) * 32 * (exportH / 960) : 0;
+
+              if (glowPx > 0) {
+                ctx.save();
+                ctx.shadowColor = neonCol;
+                ctx.shadowBlur = glowPx;
+                ctx.fillStyle = neonCol;
+                ctx.beginPath();
+                if (slotRad > 0) ctx.roundRect(slotX, slotY, slotW, slotH, slotRad);
+                else ctx.rect(slotX, slotY, slotW, slotH);
+                ctx.fill();
+                ctx.restore();
+              }
+
+              ctx.save();
+              ctx.beginPath();
+              if (slotRad > 0) {
+                ctx.roundRect(slotX, slotY, slotW, slotH, slotRad);
+              } else {
+                ctx.rect(slotX, slotY, slotW, slotH);
+              }
+              ctx.clip();
+
+              if (!(renderedSource instanceof HTMLCanvasElement)) {
+                const cf = buildCssFilter(clip.effects, clip.lutId);
+                if (cf !== 'none') ctx.filter = masterFilterStr !== 'none' ? `${masterFilterStr} ${cf}` : cf;
+              }
+              ctx.translate(
+                slotX + slotW / 2 + clip.transform.x * scaleRatioX + motion.dx * scaleRatioX,
+                slotY + slotH / 2 + clip.transform.y * scaleRatioY + motion.dy * scaleRatioY,
+              );
+              ctx.rotate(((clip.transform.rotation + motion.rotation) * Math.PI) / 180);
+              ctx.scale(clip.transform.scale * motion.scaleX * trScale, clip.transform.scale * motion.scaleY * trScale);
+              ctx.globalAlpha = Math.max(0, Math.min(1, (clip.transform.opacity ?? 1) * motion.opacity * trOpacity));
+
+              const cropRects = computeCropToSlotCoverRect(
+                srcW,
+                srcH,
+                clip.sourceCrop,
+                -slotW / 2,
+                -slotH / 2,
+                slotW,
+                slotH,
+                clip.slotFitMode ?? 'cover',
+              );
+              ctx.drawImage(
+                renderedSource,
+                cropRects.sx,
+                cropRects.sy,
+                cropRects.sw,
+                cropRects.sh,
+                cropRects.dx,
+                cropRects.dy,
+                cropRects.dw,
+                cropRects.dh,
+              );
+              ctx.restore();
+
+              if (bw > 0 || glowPx > 0) {
+                ctx.save();
+                ctx.strokeStyle = bc;
+                ctx.lineWidth = Math.max(bw > 0 ? 1.5 : 0, bw);
+                if (glowPx > 0) {
+                  ctx.shadowColor = neonCol;
+                  ctx.shadowBlur = glowPx * 0.55;
+                }
+                ctx.beginPath();
+                if (slotRad > 0) {
+                  ctx.roundRect(slotX, slotY, slotW, slotH, slotRad);
+                } else {
+                  ctx.rect(slotX, slotY, slotW, slotH);
+                }
+                ctx.stroke();
+                ctx.restore();
+              }
+              if (clip.dividerBelow && clip.dividerBelow.width > 0) {
+                const divH = Math.max(2, Math.round(clip.dividerBelow.width * scaleRatioY));
+                ctx.fillStyle = clip.dividerBelow.color || '#09090b';
+                ctx.fillRect(slotX, slotY + slotH - divH / 2, slotW, divH);
+              }
+              continue;
+            }
 
             ctx.save();
             if (!(renderedSource instanceof HTMLCanvasElement)) {
@@ -659,23 +840,11 @@ export function ExportModal({ isOpen, onClose }: ExportModalProps) {
 
         ctx.filter = 'none';
         for (const track of textTracks) {
-          const clip = track.clips.find(c => currentT >= c.timelineStart && currentT <= c.timelineStart + c.duration);
-          if (!clip?.textContent) continue;
-          const txtCanvas = richTextCanvasesByClip.get(clip.id);
-          if (!txtCanvas) continue;
-          const localT = Math.max(0, currentT - clip.timelineStart);
-          const motion = evaluateClipMotion(clip, localT);
-
-          const posX = exportW / 2 + (clip.transform.x + motion.dx) * (exportW / 680);
-          const posY = exportH * 0.84 + (clip.transform.y + motion.dy) * (exportH / 382);
-
-          ctx.save();
-          ctx.translate(posX, posY);
-          ctx.rotate(((clip.transform.rotation + motion.rotation) * Math.PI) / 180);
-          ctx.scale((clip.transform.scale || 1) * motion.scaleX, (clip.transform.scale || 1) * motion.scaleY);
-          ctx.globalAlpha = Math.max(0, Math.min(1, (clip.transform.opacity ?? 1) * motion.opacity));
-          ctx.drawImage(txtCanvas, -txtCanvas.width / 2, -txtCanvas.height / 2);
-          ctx.restore();
+          for (const clip of track.clips) {
+            if (currentT < clip.timelineStart || currentT > clip.timelineStart + clip.duration) continue;
+            const localT = Math.max(0, currentT - clip.timelineStart);
+            renderTextClipOnCanvas(ctx, clip, localT, exportW, exportH);
+          }
         }
 
         const previewCanvas = livePreviewCanvasRef.current;
@@ -938,25 +1107,21 @@ export function ExportModal({ isOpen, onClose }: ExportModalProps) {
       setExportedBlobUrl(finalBlobUrl);
 
       const saved = await saveExportedVideoToDisk({
-        fullSavePath,
-        saveFolderPath,
-        renderedBlob: finalBlob,
-        mimeType: outputMimeType,
-        fps,
+        blob: finalBlob,
+        fileName,
+        settings,
+        preferredFolderPath: saveFolderPath,
       });
 
-      setFfmpegCommand(saved.ffmpegCommand);
-      if (saved.savedToDisk) {
-        setSavedDiskPath(saved.savedPath);
-      } else {
-        triggerDownload(finalBlobUrl, fileName);
-      }
-
+      const streamPreview = isTauriRuntime()
+        ? await registerExportedPreviewStream(saved.savedPath)
+        : null;
+      setExportedStreamUrl(streamPreview || finalBlobUrl);
+      setFfmpegCommand('ffmpeg (Step-Synced Fallback)');
+      setSavedDiskPath(saved.savedPath);
       setProgress(100);
       setExportState('finished');
-      setStatusMessage(
-        saved.savedToDisk ? `Saved directly to ${saved.savedPath}!` : 'Export completed! Browser download started.'
-      );
+      setStatusMessage(`Exported ${resolvedDims.width}×${resolvedDims.height} @ ${fps}fps`);
     } catch (err: any) {
       console.error('Export failed:', err);
       setExportState('error');
@@ -982,21 +1147,29 @@ export function ExportModal({ isOpen, onClose }: ExportModalProps) {
 
   if (!isOpen) return null;
 
+  const previewThumbnailUrl =
+    primaryVideoAsset?.thumbnailUrl ||
+    project.thumbnailUrl ||
+    project.mediaLibrary.find((a) => a.thumbnailUrl)?.thumbnailUrl ||
+    null;
+
+  const playableExportSrc = exportedStreamUrl || exportedBlobUrl;
+
   return (
     <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4 select-none animate-in fade-in-0 duration-150">
-      <div className="bg-[#111216] border border-zinc-800 rounded-xl max-w-lg w-full p-5 shadow-2xl relative flex flex-col text-zinc-200 font-sans">
+      <div className="bg-[#111215] border border-zinc-800 rounded-xl max-w-lg w-full p-5 shadow-2xl relative flex flex-col text-zinc-200 font-sans max-h-[92vh]">
         
-        <div className="flex items-center justify-between pb-3.5 border-b border-zinc-800/80">
+        <div className="flex items-center justify-between pb-3.5 border-b border-zinc-800/80 shrink-0">
           <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-blue-600 flex items-center justify-center text-white shadow-sm">
+            <div className="w-8 h-8 rounded-lg bg-zinc-800 border border-zinc-700 flex items-center justify-center text-zinc-200">
               <Download className="w-4 h-4" />
             </div>
             <div>
-              <h3 className="text-sm font-bold text-white tracking-wide">
-                {project.mode === 'clipping' ? 'Export Clipped Short (9:16)' : 'Export Edited Video'}
+              <h3 className="text-sm font-semibold text-zinc-100 tracking-tight">
+                Export Video
               </h3>
               <p className="text-[11px] text-zinc-400 font-mono">
-                {project.mode === 'clipping' ? '9:16 Split Cut' : aspectRatio} · Native FFmpeg CFR Encoder
+                {effectiveRatio} · Native FFmpeg CFR Encoder
               </p>
             </div>
           </div>
@@ -1008,28 +1181,67 @@ export function ExportModal({ isOpen, onClose }: ExportModalProps) {
           </button>
         </div>
 
-        <div className="py-4 space-y-4 text-xs">
-          {exportState === 'rendering' && !isTauriRuntime() && (
-            <div className="space-y-2">
-              <div className="flex items-center justify-between text-[11px] font-semibold text-zinc-400 uppercase tracking-wider">
-                <span className="flex items-center gap-1.5 text-blue-400">
-                  <Film className="w-3.5 h-3.5 animate-pulse" />
-                  <span>Step-Synced Render Preview</span>
-                </span>
-                <span className="font-mono text-zinc-200">{progress}%</span>
-              </div>
-              <div className="aspect-video w-full bg-black rounded-lg border border-zinc-800 overflow-hidden flex items-center justify-center relative shadow-inner">
+        <div className="py-4 space-y-3.5 text-xs overflow-y-auto custom-scrollbar pr-0.5">
+          {/* Output Preview Stage (Thumbnail -> Waving Shimmer Border While Rendering -> Playable Video Player) */}
+          <div
+            className={`rounded-xl transition-all ${
+              exportState === 'rendering'
+                ? 'winecut-wave-border p-[2px]'
+                : 'border border-zinc-800 bg-zinc-950 p-0'
+            }`}
+          >
+            <div className="aspect-video w-full rounded-[10px] bg-black overflow-hidden relative flex items-center justify-center">
+              {exportState === 'finished' && playableExportSrc ? (
+                <video
+                  src={playableExportSrc}
+                  controls
+                  playsInline
+                  preload="metadata"
+                  className="w-full h-full object-contain bg-black"
+                />
+              ) : exportState === 'rendering' && !isTauriRuntime() ? (
                 <canvas ref={livePreviewCanvasRef} width={360} height={202} className="w-full h-full object-contain" />
-              </div>
+              ) : previewThumbnailUrl ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={previewThumbnailUrl}
+                  alt="Export preview"
+                  className={`w-full h-full object-cover transition-opacity duration-300 ${
+                    exportState === 'rendering' ? 'opacity-50' : 'opacity-85'
+                  }`}
+                />
+              ) : (
+                <div className="flex flex-col items-center gap-1.5 text-zinc-500">
+                  <Film className="w-7 h-7" />
+                  <span className="text-[10px] font-mono">
+                    {resolvedDims.width}×{resolvedDims.height} · {fps}fps
+                  </span>
+                </div>
+              )}
+
+              {exportState === 'rendering' && (
+                <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/60 to-transparent p-3 space-y-1.5 pointer-events-none">
+                  <div className="flex items-center justify-between text-[11px] text-zinc-200 font-medium">
+                    <span className="truncate">{statusMessage || 'Rendering video...'}</span>
+                    <span className="font-mono text-zinc-300 shrink-0">{progress}%</span>
+                  </div>
+                  <div className="w-full h-1 bg-zinc-800 rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-zinc-100 transition-all duration-150"
+                      style={{ width: `${progress}%` }}
+                    />
+                  </div>
+                </div>
+              )}
             </div>
-          )}
+          </div>
 
           {exportState !== 'rendering' && exportState !== 'finished' && (
             <>
               <div className="space-y-3 p-3 rounded-lg border border-zinc-800 bg-zinc-900/40">
                 <div>
                   <div className="flex items-center justify-between mb-1.5">
-                    <label className="text-[11px] font-semibold text-zinc-400">
+                    <label className="text-[11px] font-medium text-zinc-400">
                       Resolution ({resolvedDims.width}×{resolvedDims.height})
                     </label>
                     {primaryVideoAsset?.width && (
@@ -1053,7 +1265,7 @@ export function ExportModal({ isOpen, onClose }: ExportModalProps) {
                         onClick={() => setResolutionPreset(r.id)}
                         className={`py-1.5 px-1 rounded text-[11px] font-mono font-medium border text-center transition-all cursor-pointer ${
                           resolutionPreset === r.id
-                            ? 'border-blue-500 bg-blue-950/60 text-blue-200'
+                            ? 'border-zinc-500 bg-zinc-800 text-zinc-100'
                             : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200'
                         }`}
                       >
@@ -1093,7 +1305,7 @@ export function ExportModal({ isOpen, onClose }: ExportModalProps) {
 
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <label className="text-[11px] font-semibold text-zinc-400 block mb-1.5">
+                    <label className="text-[11px] font-medium text-zinc-400 block mb-1.5">
                       Frame Rate
                     </label>
                     <div className="grid grid-cols-3 gap-1">
@@ -1104,7 +1316,7 @@ export function ExportModal({ isOpen, onClose }: ExportModalProps) {
                           onClick={() => setFps(f)}
                           className={`py-1.5 px-1 rounded text-[11px] font-mono font-medium border text-center transition-all cursor-pointer ${
                             fps === f
-                              ? 'border-blue-500 bg-blue-950/60 text-blue-200'
+                              ? 'border-zinc-500 bg-zinc-800 text-zinc-100'
                               : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200'
                           }`}
                         >
@@ -1115,7 +1327,7 @@ export function ExportModal({ isOpen, onClose }: ExportModalProps) {
                   </div>
 
                   <div>
-                    <label className="text-[11px] font-semibold text-zinc-400 block mb-1.5">
+                    <label className="text-[11px] font-medium text-zinc-400 block mb-1.5">
                       Encoder Speed
                     </label>
                     <div className="grid grid-cols-3 gap-1">
@@ -1126,7 +1338,7 @@ export function ExportModal({ isOpen, onClose }: ExportModalProps) {
                           onClick={() => setEncoderSpeed(sp)}
                           className={`py-1.5 px-1 rounded text-[11px] font-mono font-medium border text-center capitalize transition-all cursor-pointer ${
                             encoderSpeed === sp
-                              ? 'border-blue-500 bg-blue-950/60 text-blue-200'
+                              ? 'border-zinc-500 bg-zinc-800 text-zinc-100'
                               : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200'
                           }`}
                         >
@@ -1139,7 +1351,7 @@ export function ExportModal({ isOpen, onClose }: ExportModalProps) {
 
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <label className="text-[11px] font-semibold text-zinc-400 block mb-1">
+                    <label className="text-[11px] font-medium text-zinc-400 block mb-1">
                       Codec Preset
                     </label>
                     <select
@@ -1158,7 +1370,7 @@ export function ExportModal({ isOpen, onClose }: ExportModalProps) {
                   </div>
 
                   <div>
-                    <label className="text-[11px] font-semibold text-zinc-400 block mb-1">
+                    <label className="text-[11px] font-medium text-zinc-400 block mb-1">
                       Quality / CRF Tier
                     </label>
                     <select
@@ -1176,14 +1388,14 @@ export function ExportModal({ isOpen, onClose }: ExportModalProps) {
                   </div>
                 </div>
 
-                <div className="flex items-center justify-between pt-0.5 text-[10px] text-zinc-400">
+                <div className="flex items-center justify-between pt-0.5 text-[10px] text-zinc-500">
                   <span>{codecMeta.description}</span>
-                  <label className="flex items-center gap-1.5 cursor-pointer text-zinc-300 shrink-0">
+                  <label className="flex items-center gap-1.5 cursor-pointer text-zinc-400 shrink-0">
                     <input
                       type="checkbox"
                       checked={verifyAfterExport}
                       onChange={(e) => setVerifyAfterExport(e.target.checked)}
-                      className="accent-blue-500"
+                      className="accent-zinc-200"
                     />
                     <span>FFprobe Verify</span>
                   </label>
@@ -1192,14 +1404,14 @@ export function ExportModal({ isOpen, onClose }: ExportModalProps) {
 
               <div className="space-y-2 p-3 rounded-lg border border-zinc-800 bg-zinc-900/40">
                 <div className="flex items-center justify-between">
-                  <label className="text-[11px] font-semibold text-zinc-300 flex items-center gap-1.5">
-                    <Folder className="w-3.5 h-3.5 text-blue-400" />
+                  <label className="text-[11px] font-medium text-zinc-300 flex items-center gap-1.5">
+                    <Folder className="w-3.5 h-3.5 text-zinc-400" />
                     <span>Save Folder Location</span>
                   </label>
                   <button
                     type="button"
                     onClick={handleBrowseFolder}
-                    className="text-[10px] text-blue-400 hover:underline cursor-pointer"
+                    className="text-[10px] text-zinc-300 hover:text-white hover:underline cursor-pointer"
                   >
                     Browse...
                   </button>
@@ -1208,47 +1420,42 @@ export function ExportModal({ isOpen, onClose }: ExportModalProps) {
                 <input
                   type="text"
                   value={saveFolderPath}
-                  onChange={(e) => setCustomSaveFolder(e.target.value)}
-                  className="w-full bg-zinc-950 border border-zinc-800 rounded px-2.5 py-1.5 text-xs text-zinc-200 font-mono focus:border-blue-500 focus:outline-hidden"
-                  placeholder="D:\Editor\downloads"
+                  readOnly
+                  className="w-full bg-zinc-950 border border-zinc-800 rounded px-2.5 py-1.5 text-xs text-zinc-400 font-mono"
+                  placeholder="ApplicationData/Exports"
                 />
 
                 <div className="flex flex-wrap items-center gap-1.5 pt-1 text-[10px] text-zinc-400 font-mono">
                   <span className="text-zinc-500">Quick:</span>
+                  {settings.downloadsPath && (
+                    <button
+                      type="button"
+                      onClick={() => setCustomSaveFolder(settings.downloadsPath)}
+                      className="px-2 py-0.5 rounded bg-zinc-950 hover:bg-zinc-800 hover:text-zinc-200 border border-zinc-800 cursor-pointer"
+                    >
+                      Default Exports/
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={() => setCustomSaveFolder('D:\\Editor\\downloads')}
+                    onClick={() => void handleBrowseFolder()}
                     className="px-2 py-0.5 rounded bg-zinc-950 hover:bg-zinc-800 hover:text-zinc-200 border border-zinc-800 cursor-pointer"
                   >
-                    D:\Editor\downloads
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setCustomSaveFolder('C:\\Users\\91992\\Videos')}
-                    className="px-2 py-0.5 rounded bg-zinc-950 hover:bg-zinc-800 hover:text-zinc-200 border border-zinc-800 cursor-pointer"
-                  >
-                    Videos
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setCustomSaveFolder('C:\\Users\\91992\\Downloads')}
-                    className="px-2 py-0.5 rounded bg-zinc-950 hover:bg-zinc-800 hover:text-zinc-200 border border-zinc-800 cursor-pointer"
-                  >
-                    Downloads
+                    Browse OS Folder...
                   </button>
                 </div>
               </div>
 
               <div className="p-3 rounded-lg border border-zinc-800 bg-zinc-900/40">
-                <label className="text-[11px] font-semibold text-zinc-300 block mb-1 flex items-center gap-1.5">
-                  <FileVideo className="w-3.5 h-3.5 text-blue-400" />
-                  <span>File Name</span>
+                <label className="text-[11px] font-medium text-zinc-300 block mb-1 flex items-center gap-1.5">
+                  <FileVideo className="w-3.5 h-3.5 text-zinc-400" />
+                  <span>File Name (Editable · Unique Timestamp)</span>
                 </label>
                 <input
                   type="text"
                   value={fileName}
                   onChange={(e) => setCustomFileName(e.target.value)}
-                  className="w-full bg-zinc-950 border border-zinc-800 rounded px-2.5 py-1.5 text-xs text-zinc-200 font-mono focus:border-blue-500 focus:outline-hidden"
+                  className="w-full bg-zinc-950 border border-zinc-800 rounded px-2.5 py-1.5 text-xs text-zinc-200 font-mono focus:border-zinc-500 focus:outline-hidden"
                 />
                 <p className="text-[10px] text-zinc-500 font-mono mt-1 truncate">
                   Destination: {fullSavePath}
@@ -1257,38 +1464,30 @@ export function ExportModal({ isOpen, onClose }: ExportModalProps) {
             </>
           )}
 
-          {(exportState === 'rendering' || exportState === 'finished' || exportState === 'error') && (
-            <div className="space-y-3 p-3.5 rounded-lg border border-zinc-800 bg-zinc-900/60">
-              <div className="flex items-center justify-between text-xs gap-2">
-                <span className="font-semibold text-zinc-200 truncate">{statusMessage}</span>
-                <span className="font-mono text-zinc-400 shrink-0">{progress}%</span>
-              </div>
-
-              <div className="w-full h-2 bg-zinc-950 rounded-full overflow-hidden border border-zinc-800">
-                <div
-                  className="h-full bg-gradient-to-r from-blue-600 via-indigo-500 to-emerald-500 transition-all duration-150"
-                  style={{ width: `${progress}%` }}
-                />
-              </div>
-
+          {(exportState === 'finished' || exportState === 'error') && (
+            <div className="space-y-3 p-3.5 rounded-lg border border-zinc-800 bg-zinc-900/50">
               {exportWarning && (
-                <div className="p-2 rounded bg-amber-950/40 border border-amber-800/50 text-[10px] text-amber-300 flex items-start gap-1.5">
-                  <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                <div className="p-2 rounded bg-zinc-900 border border-zinc-700 text-[10px] text-zinc-300 flex items-start gap-1.5">
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-zinc-400" />
                   <span>{exportWarning}</span>
                 </div>
               )}
 
+              {exportState === 'error' && (
+                <div className="text-xs text-zinc-300 font-medium">{statusMessage}</div>
+              )}
+
               {exportState === 'finished' && (
-                <div className="pt-2 space-y-3">
+                <div className="space-y-2.5">
                   <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2 text-emerald-400 text-xs font-semibold">
-                      <CheckCircle2 className="w-4 h-4 shrink-0" />
-                      <span>Smooth CFR MP4 Export Ready!</span>
+                    <div className="flex items-center gap-2 text-zinc-200 text-xs font-semibold">
+                      <CheckCircle2 className="w-4 h-4 shrink-0 text-zinc-300" />
+                      <span>Export Complete — Ready to Play</span>
                     </div>
                     {savedDiskPath && (
                       <button
                         onClick={() => openPathInExplorer(savedDiskPath)}
-                        className="text-[11px] text-blue-400 hover:underline flex items-center gap-1 cursor-pointer"
+                        className="text-[11px] text-zinc-300 hover:text-white hover:underline flex items-center gap-1 cursor-pointer"
                       >
                         <ExternalLink className="w-3 h-3" />
                         <span>Open in Explorer</span>
@@ -1297,68 +1496,70 @@ export function ExportModal({ isOpen, onClose }: ExportModalProps) {
                   </div>
 
                   {savedDiskPath && (
-                    <div className="p-2.5 rounded bg-zinc-950 border border-zinc-800/80 text-[11px] font-mono break-all text-zinc-300">
-                      <span className="text-zinc-500 block text-[9px] uppercase tracking-wider mb-0.5">Saved Path on Disk:</span>
+                    <div className="p-2.5 rounded bg-zinc-950 border border-zinc-800 text-[11px] font-mono break-all text-zinc-400">
+                      <span className="text-zinc-500 block text-[9px] uppercase tracking-wider mb-0.5">Saved Path:</span>
                       {savedDiskPath}
                     </div>
                   )}
 
                   {validationReport && (
-                    <div className="p-2.5 rounded bg-emerald-950/25 border border-emerald-800/50 text-[10px] font-mono text-zinc-300 grid grid-cols-2 gap-x-3 gap-y-1">
+                    <div className="p-2.5 rounded bg-zinc-950 border border-zinc-800 text-[10px] font-mono text-zinc-400 grid grid-cols-2 gap-x-3 gap-y-1">
                       <div>
                         <span className="text-zinc-500">Stream:</span>{' '}
-                        <span className="text-emerald-300">
+                        <span className="text-zinc-200">
                           {validationReport.width}×{validationReport.height} · {validationReport.codec_name || codecMeta.id}
                         </span>
                       </div>
                       <div>
-                        <span className="text-zinc-500">Format / Color:</span>{' '}
-                        <span className="text-emerald-300">
+                        <span className="text-zinc-500">Format:</span>{' '}
+                        <span className="text-zinc-200">
                           {validationReport.pix_fmt} · {validationReport.color_space || 'bt709'}
                         </span>
                       </div>
                       <div>
                         <span className="text-zinc-500">Cadence:</span>{' '}
-                        <span>
+                        <span className="text-zinc-300">
                           {(validationReport.fps || fps).toFixed(2)}fps ({validationReport.nb_frames || '-'} frames)
                         </span>
                       </div>
                       <div>
                         <span className="text-zinc-500">Bitrate / Sync:</span>{' '}
-                        <span>
+                        <span className="text-zinc-300">
                           {validationReport.bit_rate
                             ? `${(validationReport.bit_rate / 1_000_000).toFixed(1)} Mbps`
                             : 'VBR'}{' '}
                           (Δ {(validationReport.audio_sync_delta_sec ?? 0).toFixed(3)}s)
                         </span>
                       </div>
-                      {(validationReport.ssim_avg != null || validationReport.psnr_avg != null) && (
-                        <div className="col-span-2 text-cyan-300">
-                          Quality vs Source — SSIM: {validationReport.ssim_avg?.toFixed(4) ?? '-'} · PSNR:{' '}
-                          {validationReport.psnr_avg?.toFixed(2) ?? '-'} dB
-                        </div>
-                      )}
                     </div>
                   )}
 
                   {ffmpegCommand && (
-                    <div className="space-y-1.5">
-                      <div className="flex items-center justify-between text-[10px] text-zinc-400 font-mono">
-                        <span className="flex items-center gap-1 text-zinc-300">
-                          <Terminal className="w-3 h-3 text-blue-400" />
-                          <span>Executed FFmpeg Filter Graph</span>
-                        </span>
+                    <div className="pt-1">
+                      <div className="flex items-center justify-between text-[10px] text-zinc-500 font-mono">
                         <button
-                          onClick={handleCopyCommand}
-                          className="flex items-center gap-1 text-blue-400 hover:text-blue-300 cursor-pointer"
+                          type="button"
+                          onClick={() => setShowTechLog((v) => !v)}
+                          className="flex items-center gap-1 hover:text-zinc-300 cursor-pointer"
                         >
-                          {copiedCommand ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
-                          <span>{copiedCommand ? 'Copied' : 'Copy'}</span>
+                          <Terminal className="w-3 h-3" />
+                          <span>{showTechLog ? 'Hide Filter Command' : 'Show Filter Command'}</span>
                         </button>
+                        {showTechLog && (
+                          <button
+                            onClick={handleCopyCommand}
+                            className="flex items-center gap-1 text-zinc-400 hover:text-zinc-200 cursor-pointer"
+                          >
+                            {copiedCommand ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                            <span>{copiedCommand ? 'Copied' : 'Copy'}</span>
+                          </button>
+                        )}
                       </div>
-                      <div className="p-2 rounded bg-black/80 border border-zinc-800 text-[10px] font-mono text-emerald-400/90 break-all max-h-24 overflow-y-auto custom-scrollbar select-all">
-                        {ffmpegCommand}
-                      </div>
+                      {showTechLog && (
+                        <div className="mt-1.5 p-2 rounded bg-black/80 border border-zinc-800 text-[10px] font-mono text-zinc-400 break-all max-h-24 overflow-y-auto custom-scrollbar select-all">
+                          {ffmpegCommand}
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
@@ -1367,7 +1568,7 @@ export function ExportModal({ isOpen, onClose }: ExportModalProps) {
           )}
         </div>
 
-        <div className="pt-3 border-t border-zinc-800/80 flex items-center justify-between">
+        <div className="pt-3 border-t border-zinc-800/80 flex items-center justify-between shrink-0">
           <Badge variant="outline" className="text-[10px] font-mono border-zinc-800 text-zinc-400">
             {resolvedDims.width}×{resolvedDims.height} · {fps} FPS · {codecMeta.pixFmt}
           </Badge>
@@ -1375,7 +1576,7 @@ export function ExportModal({ isOpen, onClose }: ExportModalProps) {
           <div className="flex items-center gap-2">
             {exportState === 'rendering' ? (
               <Button
-                variant="destructive"
+                variant="outline"
                 size="sm"
                 onClick={() => {
                   cancelFlagRef.current = true;
@@ -1385,7 +1586,7 @@ export function ExportModal({ isOpen, onClose }: ExportModalProps) {
                   setExportState('idle');
                   setProgress(0);
                 }}
-                className="text-xs px-4"
+                className="text-xs px-4 border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-200"
               >
                 Cancel
               </Button>
@@ -1405,7 +1606,7 @@ export function ExportModal({ isOpen, onClose }: ExportModalProps) {
                 <Button
                   size="sm"
                   onClick={handleCloseModal}
-                  className="bg-blue-600 hover:bg-blue-500 text-white text-xs px-5 cursor-pointer"
+                  className="bg-zinc-100 hover:bg-white text-zinc-950 font-semibold text-xs px-5 cursor-pointer"
                 >
                   Done
                 </Button>
@@ -1423,9 +1624,9 @@ export function ExportModal({ isOpen, onClose }: ExportModalProps) {
                 <Button
                   size="sm"
                   onClick={handleStartExport}
-                  className="bg-blue-600 hover:bg-blue-500 text-white text-xs px-5 flex items-center gap-1.5 shadow-md cursor-pointer"
+                  className="bg-zinc-100 hover:bg-white text-zinc-950 font-semibold text-xs px-5 flex items-center gap-1.5 cursor-pointer"
                 >
-                  <Sparkles className="w-3.5 h-3.5" />
+                  <Download className="w-3.5 h-3.5" />
                   <span>Start Export</span>
                 </Button>
               </>

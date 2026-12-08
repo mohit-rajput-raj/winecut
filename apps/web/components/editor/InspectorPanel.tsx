@@ -3,6 +3,7 @@
 import React, { useState } from 'react';
 import { useEditor } from '../../lib/editor/EditorContext';
 import { EFFECT_BUNDLES } from '../../lib/editor/presets/bundles';
+import { CURATED_GOOGLE_FONTS, ensureGoogleFontLoaded } from '../../lib/editor/engine/font-manager';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { ColorTab } from './inspector/ColorTab';
@@ -520,22 +521,121 @@ export function InspectorPanel() {
             {/* Rich Typography Controls */}
             {effectiveClip.type === 'text' && (
               <div className="space-y-2.5 rounded-md border border-zinc-800 bg-zinc-900/60 p-2.5">
-                <div className="flex items-center gap-1.5 text-[11px] font-semibold text-blue-400 uppercase">
-                  <Type className="w-3.5 h-3.5" />
-                  <span>Rich Typography</span>
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-1.5 text-[11px] font-semibold text-blue-400 uppercase">
+                    <Type className="w-3.5 h-3.5" />
+                    <span>Rich Typography</span>
+                  </div>
+                  {effectiveClip.templateAttribution && (
+                    <span className="text-[9px] font-mono text-zinc-500 truncate max-w-[130px]" title={effectiveClip.templateAttribution}>
+                      {effectiveClip.templateAttribution}
+                    </span>
+                  )}
                 </div>
+
                 <div>
-                  <label className="text-[10px] text-zinc-500 font-mono">TEXT</label>
-                  <input
-                    type="text"
+                  <label className="text-[10px] text-zinc-500 font-mono">TEXT (SUPPORTS MULTI-LINE)</label>
+                  <textarea
+                    rows={2}
                     value={effectiveClip.textContent || ''}
                     onChange={(e) =>
                       updateClip(effectiveClip.id, { textContent: e.target.value }, { coalesceKey: 'txt' })
                     }
-                    className="w-full bg-zinc-950 border border-zinc-800 rounded px-2 py-1 text-xs text-zinc-200 mt-0.5"
+                    className="w-full bg-zinc-950 border border-zinc-800 rounded px-2 py-1 text-xs text-zinc-200 mt-0.5 resize-y"
                   />
                 </div>
-                <div className="grid grid-cols-3 gap-2">
+
+                {/* Google Font Family & Weight/Italic */}
+                <div className="grid grid-cols-3 gap-1.5">
+                  <div className="col-span-2">
+                    <label className="text-[10px] text-zinc-500 font-mono">FONT FAMILY</label>
+                    <select
+                      value={CURATED_GOOGLE_FONTS.find((f) =>
+                        (effectiveClip.fontFamily || '').toLowerCase().includes(f.family.toLowerCase()),
+                      )?.family || 'Inter'}
+                      onChange={(e) => {
+                        const fam = e.target.value;
+                        void ensureGoogleFontLoaded(fam, effectiveClip.fontWeight || '800', Boolean(effectiveClip.fontItalic));
+                        updateClip(effectiveClip.id, { fontFamily: `${fam}, Inter, sans-serif` });
+                      }}
+                      className="w-full bg-zinc-950 border border-zinc-800 rounded px-1.5 py-1 text-xs text-zinc-200 mt-0.5"
+                    >
+                      {CURATED_GOOGLE_FONTS.map((gf) => (
+                        <option key={gf.family} value={gf.family}>
+                          {gf.family} ({gf.category})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-[10px] text-zinc-500 font-mono">WEIGHT</label>
+                    <select
+                      value={effectiveClip.fontWeight || '800'}
+                      onChange={(e) => updateClip(effectiveClip.id, { fontWeight: e.target.value })}
+                      className="w-full bg-zinc-950 border border-zinc-800 rounded px-1.5 py-1 text-xs text-zinc-200 mt-0.5"
+                    >
+                      {['400', '500', '600', '700', '800', '900'].map((w) => (
+                        <option key={w} value={w}>{w}</option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                {/* Alignment & Case */}
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="text-[10px] text-zinc-500 font-mono block mb-0.5">ALIGN</label>
+                    <div className="grid grid-cols-3 gap-1">
+                      {(['left', 'center', 'right'] as const).map((al) => (
+                        <button
+                          key={al}
+                          type="button"
+                          onClick={() => updateClip(effectiveClip.id, { textAlign: al })}
+                          className={`py-0.5 text-[10px] capitalize rounded border cursor-pointer ${
+                            (effectiveClip.textAlign || 'center') === al
+                              ? 'border-blue-500 bg-blue-950/50 text-blue-200'
+                              : 'border-zinc-800 bg-zinc-950 text-zinc-400'
+                          }`}
+                        >
+                          {al}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div>
+                    <label className="text-[10px] text-zinc-500 font-mono block mb-0.5">STYLE</label>
+                    <div className="grid grid-cols-2 gap-1">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateClip(effectiveClip.id, {
+                            textCase: effectiveClip.textCase === 'uppercase' ? 'none' : 'uppercase',
+                          })
+                        }
+                        className={`py-0.5 text-[10px] rounded border cursor-pointer ${
+                          effectiveClip.textCase === 'uppercase'
+                            ? 'border-blue-500 bg-blue-950/50 text-blue-200'
+                            : 'border-zinc-800 bg-zinc-950 text-zinc-400'
+                        }`}
+                      >
+                        AA Upper
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => updateClip(effectiveClip.id, { fontItalic: !effectiveClip.fontItalic })}
+                        className={`py-0.5 text-[10px] italic rounded border cursor-pointer ${
+                          effectiveClip.fontItalic
+                            ? 'border-blue-500 bg-blue-950/50 text-blue-200'
+                            : 'border-zinc-800 bg-zinc-950 text-zinc-400'
+                        }`}
+                      >
+                        Italic
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-4 gap-1.5">
                   <div>
                     <label className="text-[10px] text-zinc-500 font-mono">SIZE</label>
                     <input
@@ -565,6 +665,15 @@ export function InspectorPanel() {
                       className="w-full h-7 bg-zinc-950 border border-zinc-800 rounded p-0.5 mt-0.5 cursor-pointer"
                     />
                   </div>
+                  <div>
+                    <label className="text-[10px] text-zinc-500 font-mono">GLOW</label>
+                    <input
+                      type="color"
+                      value={effectiveClip.glowColor || effectiveClip.textColor || '#38bdf8'}
+                      onChange={(e) => updateClip(effectiveClip.id, { glowColor: e.target.value })}
+                      className="w-full h-7 bg-zinc-950 border border-zinc-800 rounded p-0.5 mt-0.5 cursor-pointer"
+                    />
+                  </div>
                 </div>
                 <div className="grid grid-cols-2 gap-2">
                   <div>
@@ -580,6 +689,41 @@ export function InspectorPanel() {
                       {...rangeTx('Adjust text stroke')}
                       onChange={(e) =>
                         updateClip(effectiveClip.id, { strokeWidth: parseInt(e.target.value, 10) })
+                      }
+                      className="w-full h-1 bg-zinc-800 rounded appearance-none cursor-pointer accent-blue-500"
+                    />
+                  </div>
+                  <div>
+                    <div className="flex justify-between text-[10px] text-zinc-400">
+                      <span>Neon Glow</span>
+                      <span className="font-mono">{effectiveClip.glowBlur ?? 0}px</span>
+                    </div>
+                    <input
+                      type="range"
+                      min="0"
+                      max="30"
+                      value={effectiveClip.glowBlur ?? 0}
+                      {...rangeTx('Adjust text neon glow')}
+                      onChange={(e) =>
+                        updateClip(effectiveClip.id, { glowBlur: parseInt(e.target.value, 10) })
+                      }
+                      className="w-full h-1 bg-zinc-800 rounded appearance-none cursor-pointer accent-cyan-500"
+                    />
+                  </div>
+                  <div>
+                    <div className="flex justify-between text-[10px] text-zinc-400">
+                      <span>Tracking</span>
+                      <span className="font-mono">{effectiveClip.letterSpacing ?? 0}px</span>
+                    </div>
+                    <input
+                      type="range"
+                      min="-2"
+                      max="14"
+                      step="0.5"
+                      value={effectiveClip.letterSpacing ?? 0}
+                      {...rangeTx('Adjust letter spacing')}
+                      onChange={(e) =>
+                        updateClip(effectiveClip.id, { letterSpacing: parseFloat(e.target.value) })
                       }
                       className="w-full h-1 bg-zinc-800 rounded appearance-none cursor-pointer accent-blue-500"
                     />

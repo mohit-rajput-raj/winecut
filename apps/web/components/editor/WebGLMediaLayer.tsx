@@ -11,6 +11,7 @@ import {
   mapTimelineToSourceOffset,
 } from '../../lib/editor/engine/velocity';
 import { buildCssFilter } from '../../lib/editor/render-utils';
+import { computeCornerRadiusPx, computeCropToSlotCoverRect } from '../../lib/editor/engine/framer';
 
 export interface TransitionLayerOverride {
   dx: number;
@@ -110,8 +111,15 @@ export function WebGLMediaLayer({
     const srcOffset = mapTimelineToSourceOffset(clip, localTime);
     const targetSrcTime = Math.max(0, (clip.sourceStart || 0) + srcOffset);
     const seekThreshold = isPlaying ? 0.45 : 0.04;
-    if (Math.abs(vid.currentTime - targetSrcTime) > seekThreshold) {
-      vid.currentTime = targetSrcTime;
+    const applySeek = () => {
+      if (vid.readyState >= 1 && Math.abs(vid.currentTime - targetSrcTime) > seekThreshold) {
+        vid.currentTime = targetSrcTime;
+      }
+    };
+    if (vid.readyState >= 1) {
+      applySeek();
+    } else {
+      vid.addEventListener('loadedmetadata', applySeek, { once: true });
     }
 
     const instSpeed = evaluateClipSpeedAtTime(clip, localTime);
@@ -138,6 +146,10 @@ export function WebGLMediaLayer({
     } else if (!isPlaying && !vid.paused) {
       vid.pause();
     }
+
+    return () => {
+      vid.removeEventListener('loadedmetadata', applySeek);
+    };
   }, [
     clip,
     track.muted,
@@ -249,6 +261,69 @@ export function WebGLMediaLayer({
   const borderWidth = clip.borderWidth ?? 0;
   const borderColor = clip.borderColor || '#ffffff';
 
+  if (clip.sourceCrop && clip.slotRect) {
+    const slot = clip.slotRect;
+    const allowOverflowGlow = (clip.neonGlowIntensity ?? 0) > 0;
+    return (
+      <div
+        className={`absolute ${allowOverflowGlow ? '' : 'overflow-hidden'} pointer-events-none`}
+        style={{
+          left: `${slot.x}%`,
+          top: `${slot.y}%`,
+          width: `${slot.width}%`,
+          height: `${slot.height}%`,
+          zIndex,
+          clipPath: transitionOverride?.clipPath,
+        }}
+      >
+        <div
+          className="w-full h-full flex items-center justify-center relative"
+          style={{
+            transform: `translate(${tx}px, ${ty}px) scale(${sx}, ${sy}) rotate(${rot}deg)`,
+            opacity,
+            filter: motionBlur > 0.2 ? `blur(${motionBlur.toFixed(1)}px)` : undefined,
+          }}
+        >
+          {clip.type === 'video' ? (
+            <video
+              ref={videoRef}
+              src={assetUrl}
+              playsInline
+              preload="auto"
+              crossOrigin="anonymous"
+              className="absolute w-px h-px opacity-0 pointer-events-none"
+            />
+          ) : (
+            <img
+              ref={imgRef}
+              src={assetUrl}
+              alt={clip.name}
+              crossOrigin="anonymous"
+              className="absolute w-px h-px opacity-0 pointer-events-none"
+            />
+          )}
+          <CroppedSlotCanvas
+            clip={clip}
+            videoRef={videoRef}
+            imgRef={imgRef}
+            localTime={Math.max(0, currentTime - clip.timelineStart)}
+            isPlaying={isPlaying}
+            isSelected={isSelected}
+          />
+          {clip.dividerBelow && clip.dividerBelow.width > 0 && (
+            <div
+              className="absolute bottom-0 left-0 right-0 pointer-events-none z-20"
+              style={{
+                height: `${Math.max(1, Math.round(clip.dividerBelow.width / 2))}px`,
+                backgroundColor: clip.dividerBelow.color || '#09090b',
+              }}
+            />
+          )}
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div
       className="absolute inset-0 flex items-center justify-center pointer-events-none"
@@ -321,5 +396,206 @@ export function WebGLMediaLayer({
         }}
       />
     </div>
+  );
+}
+
+function CroppedSlotCanvas({
+  clip,
+  videoRef,
+  imgRef,
+  localTime,
+  isPlaying,
+  isSelected,
+}: {
+  clip: TimelineClip;
+  videoRef: React.RefObject<HTMLVideoElement | null>;
+  imgRef: React.RefObject<HTMLImageElement | null>;
+  localTime: number;
+  isPlaying: boolean;
+  isSelected: boolean;
+}) {
+  const outCanvasRef = useRef<HTMLCanvasElement>(null);
+  const procRef = useRef<WebGL2LayerProcessor | null>(null);
+  const [slotSize, setSlotSize] = useState({ w: 480, h: 426 });
+  const clipStateRef = useRef({ clip, localTime });
+
+  useEffect(() => {
+    clipStateRef.current = { clip, localTime };
+  }, [clip, localTime]);
+
+  useEffect(() => {
+    const el = outCanvasRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const w = entry.contentRect.width;
+        const h = entry.contentRect.height;
+        if (w > 8 && h > 8) {
+          const targetW = Math.max(240, Math.min(960, Math.round(w * 2)));
+          const targetH = Math.max(120, Math.min(1280, Math.round(h * 2)));
+          setSlotSize((prev) =>
+            prev.w === targetW && prev.h === targetH ? prev : { w: targetW, h: targetH },
+          );
+        }
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  useEffect(() => {
+    const proc = new WebGL2LayerProcessor();
+    procRef.current = proc.isReady() ? proc : null;
+    return () => {
+      proc.dispose();
+      procRef.current = null;
+    };
+  }, []);
+
+  const hasLayerEffects = (clip.layerEffects?.length ?? 0) > 0;
+
+  useEffect(() => {
+    const canvas = outCanvasRef.current;
+    if (!canvas) return;
+    let cancelled = false;
+    let rafId = 0;
+
+    const paint = (): boolean => {
+      const ctx = canvas.getContext('2d');
+      const { clip: cNow, localTime: tNow } = clipStateRef.current;
+      if (!ctx || !cNow.sourceCrop) return false;
+
+      const mediaEl = cNow.type === 'video' ? videoRef.current : imgRef.current;
+      if (!mediaEl) return false;
+
+      let srcW: number;
+      let srcH: number;
+      if (mediaEl instanceof HTMLVideoElement) {
+        if (mediaEl.readyState < 2) return false;
+        srcW = mediaEl.videoWidth || 1280;
+        srcH = mediaEl.videoHeight || 720;
+      } else {
+        if (!mediaEl.complete || mediaEl.naturalWidth <= 0) return false;
+        srcW = mediaEl.naturalWidth;
+        srcH = mediaEl.naturalHeight;
+      }
+
+      const cw = canvas.width;
+      const ch = canvas.height;
+      ctx.clearRect(0, 0, cw, ch);
+
+      const hasMask = Boolean(cNow.mask && cNow.mask.type !== 'none');
+      const hasEffects =
+        (cNow.effects?.length ?? 0) > 0 ||
+        Boolean(cNow.lutId && cNow.lutId !== 'none') ||
+        (cNow.layerEffects?.length ?? 0) > 0 ||
+        hasMask;
+
+      let sourceSurface: CanvasImageSource = mediaEl;
+      let surfaceW = srcW;
+      let surfaceH = srcH;
+      const proc = procRef.current;
+      if (hasEffects && proc && proc.isReady()) {
+        const grade = extractColorGradeValues(cNow.effects, cNow.lutId);
+        proc.renderFrame(
+          mediaEl,
+          Math.min(1280, srcW),
+          Math.min(720, srcH),
+          grade,
+          cNow.mask,
+          cNow.layerEffects || [],
+          tNow,
+        );
+        sourceSurface = proc.canvas;
+        surfaceW = proc.canvas.width;
+        surfaceH = proc.canvas.height;
+      }
+
+      const r = computeCropToSlotCoverRect(
+        surfaceW,
+        surfaceH,
+        cNow.sourceCrop,
+        0,
+        0,
+        cw,
+        ch,
+        cNow.slotFitMode ?? 'cover',
+      );
+      const radPx = computeCornerRadiusPx(
+        cw,
+        ch,
+        cNow.borderRadiusPct,
+        cNow.borderRadius ? cNow.borderRadius * 2 : 0,
+      );
+      ctx.save();
+      if (radPx > 0) {
+        ctx.beginPath();
+        ctx.roundRect(0, 0, cw, ch, radPx);
+        ctx.clip();
+      }
+      ctx.drawImage(sourceSurface, r.sx, r.sy, r.sw, r.sh, r.dx, r.dy, r.dw, r.dh);
+      ctx.restore();
+      return true;
+    };
+
+    const tick = () => {
+      if (cancelled) return;
+      const painted = paint();
+      if (isPlaying || hasLayerEffects || !painted) {
+        rafId = requestAnimationFrame(tick);
+      }
+    };
+
+    const vid = videoRef.current;
+    const img = imgRef.current;
+    const onPaint = () => {
+      void paint();
+    };
+    vid?.addEventListener('seeked', onPaint);
+    vid?.addEventListener('loadeddata', onPaint);
+    vid?.addEventListener('canplay', onPaint);
+    img?.addEventListener('load', onPaint);
+    tick();
+
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(rafId);
+      vid?.removeEventListener('seeked', onPaint);
+      vid?.removeEventListener('loadeddata', onPaint);
+      vid?.removeEventListener('canplay', onPaint);
+      img?.removeEventListener('load', onPaint);
+    };
+  }, [clip.id, clip.sourceCrop, clip.slotFitMode, clip.effects, clip.lutId, clip.mask, clip.borderRadiusPct, clip.borderRadius, localTime, isPlaying, hasLayerEffects, slotSize.w, slotSize.h, videoRef, imgRef]);
+
+  const cssW = slotSize.w / 2;
+  const cssH = slotSize.h / 2;
+  const cssRadius = computeCornerRadiusPx(cssW, cssH, clip.borderRadiusPct, clip.borderRadius);
+  const borderWidth = clip.borderWidth || 0;
+  const borderColor = clip.borderColor || '#ffffff';
+  const neonStrength = clip.neonGlowIntensity || 0;
+  const neonColor = clip.neonGlowColor || borderColor;
+  const scaledBorderW = borderWidth > 0 ? Math.max(1, Math.round(borderWidth * (cssH / 180) * 0.5)) : 0;
+  const neonSpread = neonStrength > 0 ? Math.max(4, Math.round((neonStrength / 100) * 18)) : 0;
+
+  return (
+    <canvas
+      ref={outCanvasRef}
+      width={slotSize.w}
+      height={slotSize.h}
+      data-clip-id={clip.id}
+      className={`w-full h-full pointer-events-auto cursor-pointer transition-shadow ${
+        !isSelected ? 'hover:outline hover:outline-2 hover:outline-blue-400/50 hover:-outline-offset-2' : ''
+      }`}
+      style={{
+        borderRadius: cssRadius > 0 ? `${cssRadius}px` : undefined,
+        border: scaledBorderW > 0 ? `${scaledBorderW}px solid ${borderColor}` : undefined,
+        boxShadow:
+          neonStrength > 0
+            ? `0 0 ${neonSpread}px ${neonColor}, 0 0 ${neonSpread * 2}px ${neonColor}88`
+            : clip.dropShadow
+              ? '0 10px 25px -5px rgba(0, 0, 0, 0.7), 0 8px 10px -6px rgba(0, 0, 0, 0.7)'
+              : undefined,
+      }}
+    />
   );
 }

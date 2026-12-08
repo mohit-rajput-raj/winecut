@@ -14,6 +14,7 @@ import {
 } from '../../lib/editor/canvas-layout';
 import { TimelineClip, Track, MediaAsset } from '../../lib/editor/types';
 import { WebGLMediaLayer, TransitionLayerOverride } from './WebGLMediaLayer';
+import { TextOverlayLayer } from './TextOverlayLayer';
 import { evaluateClipMotion } from '../../lib/editor/engine/animations';
 import {
   evaluateClipSpeedAtTime,
@@ -514,7 +515,8 @@ export function VideoPreviewCanvas() {
       ),
       ...activeTextClips.map((c) => {
         const bw = Math.min(monW * 0.55, Math.max(120, (c.textContent?.length || 8) * 10)) / monW;
-        return computeClipBoundingBox(c.id, c.name, { ...c.transform, y: (c.transform.y || 0) + monH * 0.34 }, monW, monH, bw, 36 / monH);
+        const anchorShiftY = c.anchorPoint ? (c.anchorPoint.y - 0.5) * monH : monH * 0.34;
+        return computeClipBoundingBox(c.id, c.name, { ...c.transform, y: (c.transform.y || 0) + anchorShiftY }, monW, monH, bw, 36 / monH);
       }),
     ];
 
@@ -657,7 +659,7 @@ export function VideoPreviewCanvas() {
           {activeVisualLayers.length > 1 && (
             <button
               onClick={() => autoArrangeCanvasLayers(canonicalDimensions.width, canonicalDimensions.height, 14, 10)}
-              className="flex items-center gap-1 text-[10px] font-medium px-2 py-0.5 rounded bg-blue-950/60 border border-blue-700/60 text-blue-300 hover:bg-blue-900/70 transition-colors cursor-pointer"
+              className="flex items-center gap-1 text-[10px] font-medium px-2 py-0.5 rounded bg-zinc-800 border border-zinc-700 text-zinc-200 hover:bg-zinc-700 transition-colors cursor-pointer"
               title="Auto-Layout active layers with uniform padding & spacing"
             >
               <LayoutGrid className="w-3 h-3" />
@@ -668,7 +670,7 @@ export function VideoPreviewCanvas() {
           <button
             onClick={() => setSmartGuidesEnabled(!smartGuidesEnabled)}
             className={`flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded transition-colors cursor-pointer ${
-              smartGuidesEnabled ? 'bg-zinc-800 text-cyan-400' : 'text-zinc-500 hover:text-zinc-300'
+              smartGuidesEnabled ? 'bg-zinc-800 text-zinc-100 border border-zinc-700' : 'text-zinc-500 hover:text-zinc-300'
             }`}
             title="Toggle Smart Snapping Guides & Spacing Badges (Hold Alt to bypass)"
           >
@@ -679,7 +681,7 @@ export function VideoPreviewCanvas() {
           <button
             onClick={() => setShowGrid(!showGrid)}
             className={`p-1 rounded text-[11px] transition-colors cursor-pointer ${
-              showGrid ? 'bg-zinc-800 text-blue-400' : 'text-zinc-500 hover:text-zinc-300'
+              showGrid ? 'bg-zinc-800 text-zinc-100' : 'text-zinc-500 hover:text-zinc-300'
             }`}
             title="Toggle Rule-of-Thirds Grid"
           >
@@ -767,7 +769,14 @@ export function VideoPreviewCanvas() {
 
               if (payload.kind === 'text-template' && payload.templateId) {
                 const tpl = TEXT_STYLE_TEMPLATES.find((t) => t.id === payload.templateId);
-                if (tpl) addRichTextClip(tpl, { x: xOffset, y: Math.round(yOffset - canonicalDimensions.height * 0.34) });
+                if (tpl) {
+                  const anchorShiftX = tpl.anchorPoint ? (tpl.anchorPoint.x - 0.5) * canonicalDimensions.width : 0;
+                  const anchorShiftY = tpl.anchorPoint ? (tpl.anchorPoint.y - 0.5) * canonicalDimensions.height : canonicalDimensions.height * 0.34;
+                  addRichTextClip(tpl, {
+                    x: Math.round(xOffset - anchorShiftX),
+                    y: Math.round(yOffset - anchorShiftY),
+                  });
+                }
               } else if (payload.kind === 'sticker' && payload.stickerId) {
                 const st = STICKER_PACKS.find((s) => s.id === payload.stickerId);
                 if (st) addStickerClip(st, { x: xOffset, y: yOffset });
@@ -812,7 +821,11 @@ export function VideoPreviewCanvas() {
                   key={`${layer.clip.id}-${index}`}
                   clip={layer.clip}
                   track={layer.track}
-                  assetUrl={layer.asset.url}
+                  assetUrl={
+                    layer.asset.useProxyForPreview && layer.asset.proxyUrl
+                      ? layer.asset.proxyUrl
+                      : layer.asset.url
+                  }
                   currentTime={currentTime}
                   isPlaying={isPlaying}
                   playbackRate={playbackRate}
@@ -865,63 +878,18 @@ export function VideoPreviewCanvas() {
             />
           )}
 
-          {/* Active Text Overlays (Rich Styled + Animated + Clickable) */}
-          {activeTextClips.map((textClip, idx) => {
-            const isTextSelected = selectedClip?.id === textClip.id;
-            const localT = Math.max(0, currentTime - textClip.timelineStart);
-            const motion = evaluateClipMotion(textClip, localT);
-            const tx = (textClip.transform.x || 0) + motion.dx;
-            const ty = (textClip.transform.y || 0) + motion.dy;
-            const sx = (textClip.transform.scale || 1) * motion.scaleX;
-            const sy = (textClip.transform.scale || 1) * motion.scaleY;
-            const rot = (textClip.transform.rotation || 0) + motion.rotation;
-            const opacity = Math.max(0, Math.min(1, (textClip.transform.opacity ?? 1) * motion.opacity));
-
-            return (
-              <div
-                key={textClip.id}
-                className="absolute inset-x-0 bottom-12 flex justify-center px-4 pointer-events-none"
-                style={{
-                  zIndex: 100 + idx,
-                  transform: `translate(${tx}px, ${ty}px) scale(${sx}, ${sy}) rotate(${rot}deg)`,
-                  opacity,
-                }}
-              >
-                <div
-                  data-clip-id={textClip.id}
-                  className={`text-center tracking-tight shadow-lg border pointer-events-auto cursor-pointer transition-all ${
-                    isTextSelected
-                      ? 'border-blue-400 ring-2 ring-blue-500/60'
-                      : 'border-white/10 hover:border-amber-400/70'
-                  }`}
-                  style={{
-                    color: textClip.gradientColors ? 'transparent' : textClip.textColor || '#ffffff',
-                    backgroundImage: textClip.gradientColors
-                      ? `linear-gradient(90deg, ${textClip.gradientColors[0]}, ${textClip.gradientColors[1]})`
-                      : undefined,
-                    WebkitBackgroundClip: textClip.gradientColors ? 'text' : undefined,
-                    backgroundColor: !textClip.gradientColors
-                      ? textClip.textBgColor || 'rgba(0,0,0,0.7)'
-                      : undefined,
-                    fontSize: `${Math.max(14, (textClip.fontSize || 32) * 0.45)}px`,
-                    fontFamily: textClip.fontFamily || 'Inter',
-                    fontWeight: textClip.fontWeight || '800',
-                    letterSpacing: textClip.letterSpacing ? `${textClip.letterSpacing}px` : undefined,
-                    padding: `${textClip.bgPadding ?? 6}px ${(textClip.bgPadding ?? 6) * 1.8}px`,
-                    borderRadius: `${textClip.bgRadius ?? 8}px`,
-                    WebkitTextStroke: textClip.strokeWidth
-                      ? `${Math.max(1, textClip.strokeWidth * 0.5)}px ${textClip.strokeColor || '#000'}`
-                      : undefined,
-                    textShadow: textClip.shadowBlur
-                      ? `0 2px ${textClip.shadowBlur}px ${textClip.shadowColor || 'rgba(0,0,0,0.85)'}`
-                      : undefined,
-                  }}
-                >
-                  {textClip.textContent}
-                </div>
-              </div>
-            );
-          })}
+          {/* Active Text & Motion Graphics Overlays (Unified Deterministic Canvas Engine) */}
+          {activeTextClips.map((textClip, idx) => (
+            <TextOverlayLayer
+              key={textClip.id}
+              clip={textClip}
+              localTime={Math.max(0, currentTime - textClip.timelineStart)}
+              canonicalWidth={canonicalDimensions.width}
+              canonicalHeight={canonicalDimensions.height}
+              zIndex={100 + idx}
+              isSelected={selectedClip?.id === textClip.id}
+            />
+          ))}
 
           {/* Interactive Transform Wireframe Gizmo for Selected Visual Clip */}
           {activeSelectedVisualClip && (

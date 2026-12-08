@@ -5,7 +5,6 @@ import React from 'react';
 import Link from 'next/link';
 import { motion, type Variants } from 'motion/react';
 import { FaApple, FaGithub, FaLinux, FaWindows } from 'react-icons/fa6';
-import { Film } from 'lucide-react';
 
 export interface Footer16Props {
   releasesUrl: string;
@@ -81,18 +80,20 @@ export function Footer16({ releasesUrl, repoUrl, onSelectSection }: Footer16Prop
             {/* Brand Summary */}
             <div className="space-y-3 md:col-span-5">
               <div className="flex items-center gap-2.5">
-                <div className="flex h-7 w-7 items-center justify-center rounded-md bg-[#181b24] text-teal-400">
-                  <Film className="h-4 w-4" />
-                </div>
+                <img
+                  src="/app-icon.svg"
+                  alt="Winecut"
+                  className="h-7 w-7 rounded-lg ring-1 ring-white/15"
+                />
                 <span className="text-sm font-semibold tracking-tight text-zinc-100">
                   Winecut
                 </span>
                 <span className="rounded bg-[#161922] px-1.5 py-0.5 font-mono text-[10px] text-zinc-400">
-                  v0.1.0
+                  v0.2.0
                 </span>
               </div>
               <p className="max-w-sm text-xs leading-relaxed text-zinc-400">
-                Local-first multi-track video editor, 9:16 dual-speaker clip cutter, and constant-frame-rate MP4 exporter for Windows, macOS, Linux, and Web.
+                Native desktop multi-track video editor, 9:16 dual-speaker clip cutter, and constant-frame-rate FFmpeg exporter for Windows, macOS, and Linux.
               </p>
             </div>
 
@@ -100,12 +101,12 @@ export function Footer16({ releasesUrl, repoUrl, onSelectSection }: Footer16Prop
             <div className="grid grid-cols-2 gap-8 sm:grid-cols-3 md:col-span-7">
               <div className="space-y-2.5">
                 <h3 className="font-mono text-[11px] font-semibold tracking-wider text-zinc-300 uppercase">
-                  Workspace
+                  Application
                 </h3>
                 <ul className="space-y-2 text-xs text-zinc-400">
                   <li>
-                    <Link href="/studio" className="transition-colors hover:text-zinc-100">
-                      Open Web Studio
+                    <Link href="/download" className="transition-colors hover:text-zinc-100">
+                      Download Installers
                     </Link>
                   </li>
                   <li>
@@ -132,7 +133,7 @@ export function Footer16({ releasesUrl, repoUrl, onSelectSection }: Footer16Prop
                       onClick={() => onSelectSection('specs')}
                       className="cursor-pointer transition-colors hover:text-zinc-100"
                     >
-                      Desktop vs Web
+                      Setup &amp; Architecture
                     </button>
                   </li>
                 </ul>

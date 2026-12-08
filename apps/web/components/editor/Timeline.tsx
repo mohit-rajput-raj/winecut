@@ -955,7 +955,7 @@ export function Timeline() {
           <ChevronsLeftRight className="w-3.5 h-3.5 text-blue-400" />
           <span>{trimHUD.timecode}</span>
           <span className="text-zinc-400">·</span>
-          <span className="text-emerald-400">{trimHUD.durationText}</span>
+          <span className="text-zinc-200">{trimHUD.durationText}</span>
         </div>
       )}
 
@@ -1011,7 +1011,7 @@ export function Timeline() {
             className="h-7 text-xs gap-1 text-zinc-300 hover:text-white"
             title="Extract audio stream to new Audio Track"
           >
-            <ArrowDownToLine className="w-3.5 h-3.5 text-emerald-400" />
+            <ArrowDownToLine className="w-3.5 h-3.5 text-zinc-400" />
             <span>Extract Audio</span>
           </Button>
 
@@ -1090,7 +1090,7 @@ export function Timeline() {
             onClick={() => setSnapping(!snapping)}
             title="Toggle Magnetic Edge Snapping"
             className={`flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium transition-colors ${
-              snapping ? 'bg-zinc-800 text-blue-400' : 'text-zinc-500 hover:text-zinc-300'
+              snapping ? 'bg-zinc-800 text-zinc-100 border border-zinc-700' : 'text-zinc-500 hover:text-zinc-300'
             }`}
           >
             <Magnet className="w-3 h-3" />
@@ -1101,7 +1101,7 @@ export function Timeline() {
             onClick={() => setAutoAlignEnabled(!autoAlignEnabled)}
             title="Auto-Align & Dock Clips on Drop (No Overlaps)"
             className={`flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium transition-colors ${
-              autoAlignEnabled ? 'bg-cyan-950/70 text-cyan-300 border border-cyan-800/50' : 'text-zinc-500 hover:text-zinc-300'
+              autoAlignEnabled ? 'bg-zinc-800 text-zinc-100 border border-zinc-700' : 'text-zinc-500 hover:text-zinc-300'
             }`}
           >
             <Sparkles className="w-3 h-3" />
@@ -1145,10 +1145,10 @@ export function Timeline() {
             >
               <AriaSliderTrack className="relative w-full h-1 bg-zinc-800 rounded-full cursor-pointer">
                 <div 
-                  className="absolute top-0 bottom-0 left-0 bg-blue-500 rounded-full"
+                  className="absolute top-0 bottom-0 left-0 bg-zinc-400 rounded-full"
                   style={{ width: `${Math.min(100, Math.max(0, Math.round(((zoomLevel - 0.2) / (12.0 - 0.2)) * 100)))}%` }}
                 />
-                <AriaSliderThumb className="block w-2.5 h-2.5 bg-zinc-100 rounded-full shadow hover:scale-125 focus:outline-hidden top-1/2 -translate-y-1/2 cursor-grab active:cursor-grabbing border border-blue-400" />
+                <AriaSliderThumb className="block w-2.5 h-2.5 bg-zinc-100 rounded-full shadow hover:scale-125 focus:outline-hidden top-1/2 -translate-y-1/2 cursor-grab active:cursor-grabbing border border-zinc-400" />
               </AriaSliderTrack>
             </AriaSlider>
 
@@ -1214,14 +1214,14 @@ export function Timeline() {
                       const vCount = project.timeline.tracks.filter(t => t.type === 'video').length + 1;
                       addTrack('video', `Overlay (V${vCount})`, 'top');
                     }}
-                    className="px-1.5 py-0.5 rounded bg-blue-900/70 hover:bg-blue-800 text-[9px] text-blue-200 border border-blue-700/60 font-medium whitespace-nowrap cursor-pointer"
+                    className="px-1.5 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-[9px] text-zinc-200 border border-zinc-700 font-medium whitespace-nowrap cursor-pointer"
                     title="Add Video Overlay Track on Top"
                   >
                     + Overlay
                   </button>
                   <button
                     onClick={(e) => { e.stopPropagation(); addTrack('audio'); }}
-                    className="px-1.5 py-0.5 rounded bg-emerald-900/70 hover:bg-emerald-800 text-[9px] text-emerald-200 border border-emerald-700/60 font-medium whitespace-nowrap cursor-pointer"
+                    className="px-1.5 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-[9px] text-zinc-200 border border-zinc-700 font-medium whitespace-nowrap cursor-pointer"
                     title="Add Audio Track"
                   >
                     + Audio
@@ -1286,9 +1286,9 @@ export function Timeline() {
             {activeSnapGuide !== null && (
               <div
                 style={{ left: `${TIMELINE_HEADER_WIDTH + centerOffsetPx + timeToPixels(activeSnapGuide.time, zoomLevel)}px` }}
-                className="pointer-events-none absolute top-0 bottom-0 z-30 w-[1.5px] bg-cyan-400 shadow-[0_0_8px_rgba(34,211,238,0.85)]"
+                className="pointer-events-none absolute top-0 bottom-0 z-30 w-[1.5px] bg-zinc-300 shadow-[0_0_6px_rgba(255,255,255,0.45)]"
               >
-                <div className="sticky top-1 -translate-x-1/2 ml-[0.75px] w-fit whitespace-nowrap rounded bg-cyan-500 px-1.5 py-0.5 text-[9px] font-mono font-bold text-zinc-950 shadow">
+                <div className="sticky top-1 -translate-x-1/2 ml-[0.75px] w-fit whitespace-nowrap rounded bg-zinc-200 px-1.5 py-0.5 text-[9px] font-mono font-bold text-zinc-950 shadow">
                   {activeSnapGuide.label}
                 </div>
               </div>
@@ -1331,12 +1331,12 @@ export function Timeline() {
                   {/* Left Track Control Header */}
                   <div className="w-[196px] shrink-0 border-r border-zinc-800/80 bg-[#101115] px-2 flex items-center justify-between gap-1.5 sticky left-0 z-30 select-none">
                     <div className="flex items-center gap-1 min-w-0 flex-1">
-                      <span className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded border whitespace-nowrap truncate max-w-[92px] ${
+                      <span className={`text-[10px] font-mono font-medium px-1.5 py-0.5 rounded border whitespace-nowrap truncate max-w-[92px] ${
                         isVideoTrack 
-                          ? 'bg-blue-950/80 text-blue-300 border-blue-800/60' 
+                          ? 'bg-zinc-900 text-zinc-200 border-zinc-700/80' 
                           : isAudioTrack 
-                            ? 'bg-emerald-950/80 text-emerald-300 border-emerald-800/60'
-                            : 'bg-amber-950/80 text-amber-300 border-amber-800/60'
+                            ? 'bg-zinc-900 text-zinc-300 border-zinc-800' 
+                            : 'bg-zinc-900 text-zinc-300 border-zinc-800'
                       }`} title={track.name}>
                         {track.name}
                       </span>
@@ -1473,7 +1473,11 @@ export function Timeline() {
                             <div className="relative flex-1 overflow-hidden min-h-[38px] bg-zinc-950">
                               <VideoFilmstripCanvas
                                 clip={clip}
-                                assetUrl={asset?.url}
+                                assetUrl={
+                                  asset?.useProxyForPreview && asset?.proxyUrl
+                                    ? asset.proxyUrl
+                                    : asset?.url
+                                }
                                 width={width}
                                 offsetPx={quantSliceStart}
                                 visibleWidth={quantSliceWidth}
@@ -1531,13 +1535,12 @@ export function Timeline() {
                         );
                       }
 
-                      // Dedicated Audio Clip Styling (Matching VO_Taylor and Let'sGoSurfing in reference image)
+                      // Muted Studio Audio Clip Styling
                       if (clip.type === 'audio') {
-                        // Alternate colors between tracks or presets (Indigo vs Emerald)
                         const isVoiceover = clip.name.toLowerCase().includes('vo') || track.name.toLowerCase().includes('1');
-                        const bgGradient = isVoiceover 
-                          ? 'bg-gradient-to-r from-indigo-600 to-indigo-700 border-indigo-400/50' 
-                          : 'bg-gradient-to-r from-teal-500 to-emerald-500 border-teal-300/50';
+                        const bgTone = isVoiceover
+                          ? 'bg-slate-800/90 border-slate-600/70'
+                          : 'bg-zinc-800/95 border-zinc-600/70';
 
                         return (
                           <div
@@ -1548,7 +1551,7 @@ export function Timeline() {
                               left: `${left}px`,
                               width: `${width}px`,
                             }}
-                            className={`absolute top-0.5 bottom-0.5 rounded-md border text-[11px] flex items-center justify-between cursor-move select-none overflow-hidden transition-shadow group/clip ${bgGradient} ${
+                            className={`absolute top-0.5 bottom-0.5 rounded-md border text-[11px] flex items-center justify-between cursor-move select-none overflow-hidden transition-shadow group/clip ${bgTone} ${
                               isSelected 
                                 ? 'ring-2 ring-white border-white shadow-[0_0_15px_rgba(255,255,255,0.4)] z-10' 
                                 : 'shadow-md hover:brightness-105'
@@ -1612,10 +1615,10 @@ export function Timeline() {
                               left: `${left}px`,
                               width: `${width}px`,
                             }}
-                            className={`absolute top-1 bottom-1 rounded-lg border flex items-center justify-between cursor-move select-none overflow-hidden transition-shadow group/clip bg-gradient-to-r from-purple-900/90 to-fuchsia-900/80 ${
+                            className={`absolute top-1 bottom-1 rounded-lg border flex items-center justify-between cursor-move select-none overflow-hidden transition-shadow group/clip bg-zinc-800/90 ${
                               isSelected
-                                ? 'border-white ring-2 ring-white/90 shadow-[0_0_15px_rgba(255,255,255,0.3)] z-10'
-                                : 'border-purple-500/50 hover:border-purple-400 shadow-md'
+                                ? 'border-white ring-1 ring-white/80 z-10'
+                                : 'border-zinc-700 hover:border-zinc-500 shadow-sm'
                             }`}
                           >
                             {asset?.thumbnailUrl && (
@@ -1658,10 +1661,10 @@ export function Timeline() {
                               left: `${left}px`,
                               width: `${width}px`,
                             }}
-                            className={`absolute top-1 bottom-1 rounded-md border flex items-center justify-between cursor-move select-none overflow-hidden transition-shadow group/clip bg-gradient-to-r from-cyan-900/90 to-teal-900/80 ${
+                            className={`absolute top-1 bottom-1 rounded-md border flex items-center justify-between cursor-move select-none overflow-hidden transition-shadow group/clip bg-zinc-800/90 ${
                               isSelected
-                                ? 'border-white ring-2 ring-white/90 shadow-[0_0_15px_rgba(255,255,255,0.3)] z-10'
-                                : 'border-cyan-500/50 hover:border-cyan-400 shadow-md'
+                                ? 'border-white ring-1 ring-white/80 z-10'
+                                : 'border-zinc-700 hover:border-zinc-500 shadow-sm'
                             }`}
                           >
                             <div className="flex items-center gap-1.5 min-w-0 px-2 z-10 flex-1">
@@ -1699,14 +1702,14 @@ export function Timeline() {
                             left: `${left}px`,
                             width: `${width}px`,
                           }}
-                          className={`absolute top-0.5 bottom-0.5 rounded-md border text-[11px] flex items-center justify-between cursor-move select-none overflow-hidden transition-shadow group/clip bg-gradient-to-r from-amber-700 to-amber-800 border-amber-500/50 text-white ${
+                          className={`absolute top-0.5 bottom-0.5 rounded-md border text-[11px] flex items-center justify-between cursor-move select-none overflow-hidden transition-shadow group/clip bg-stone-800/95 border-stone-600/80 text-zinc-100 ${
                             isSelected 
-                              ? 'ring-2 ring-white border-white shadow-[0_0_15px_rgba(255,255,255,0.4)] z-10' 
-                              : 'shadow-md hover:brightness-105'
+                              ? 'ring-1 ring-white border-white z-10' 
+                              : 'shadow-sm hover:brightness-110'
                           }`}
                         >
                           <div className="flex items-center gap-1 min-w-0 px-2 z-10">
-                            <Type className="w-3 h-3 shrink-0 text-amber-200" />
+                            <Type className="w-3 h-3 shrink-0 text-zinc-300" />
                             <span className="truncate font-semibold text-[10px]">
                               {clip.textContent || clip.name}
                             </span>
@@ -1735,10 +1738,13 @@ export function Timeline() {
 
             {/* Drop Indicator for New Track Below */}
             {draggedClip?.isBelowBottom && (
-              <div className="h-10 mx-2 my-1 border-2 border-dashed border-emerald-400 bg-emerald-500/10 rounded flex items-center justify-center text-xs font-medium text-emerald-200">
+              <div className="h-10 mx-2 my-1 border-2 border-dashed border-zinc-500 bg-zinc-800/40 rounded flex items-center justify-center text-xs font-medium text-zinc-200">
                 + Drop to create new Track at bottom
               </div>
             )}
+
+            {/* Extra Vertical Bottom Clearance so user can scroll until the lowest track reaches top of viewport */}
+            <div className="h-56 shrink-0 pointer-events-none" aria-hidden="true" />
             </div>
           </div>
         </div>

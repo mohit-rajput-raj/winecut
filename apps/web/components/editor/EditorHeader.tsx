@@ -23,11 +23,19 @@ import {
   Save
 } from 'lucide-react';
 
+export type StudioWorkspaceTab = 'edit' | 'extract';
+
 interface EditorHeaderProps {
+  workspaceTab?: StudioWorkspaceTab;
+  onChangeWorkspaceTab?: (tab: StudioWorkspaceTab) => void;
   onOpenExport: () => void;
 }
 
-export function EditorHeader({ onOpenExport }: EditorHeaderProps) {
+export function EditorHeader({
+  workspaceTab = 'edit',
+  onChangeWorkspaceTab,
+  onOpenExport,
+}: EditorHeaderProps) {
   const { navigateToHome, navigateToSettings } = useWorkspace();
   const { 
     project, 
@@ -52,7 +60,7 @@ export function EditorHeader({ onOpenExport }: EditorHeaderProps) {
   };
 
   const handleManualSave = async () => {
-    await saveNow();
+    await saveNow(true);
     setSavedFlash(true);
     setTimeout(() => setSavedFlash(false), 1800);
   };
@@ -107,7 +115,35 @@ export function EditorHeader({ onOpenExport }: EditorHeaderProps) {
         </div>
       </div>
 
-      {/* Center: Aspect Ratio & Snapping */}
+      {/* Center: Edit Video / Extract Frame Mode Switcher + Aspect Ratio */}
+      <div className="flex items-center gap-2">
+        {onChangeWorkspaceTab && (
+          <div className="flex items-center gap-0.5 bg-zinc-900 border border-zinc-800 rounded-md p-0.5">
+            <button
+              type="button"
+              onClick={() => onChangeWorkspaceTab('edit')}
+              className={`px-2.5 py-1 rounded text-xs font-medium transition-colors cursor-pointer ${
+                workspaceTab === 'edit'
+                  ? 'bg-zinc-100 text-zinc-950 font-semibold'
+                  : 'text-zinc-400 hover:text-zinc-200'
+              }`}
+            >
+              Edit Video
+            </button>
+            <button
+              type="button"
+              onClick={() => onChangeWorkspaceTab('extract')}
+              className={`px-2.5 py-1 rounded text-xs font-medium transition-colors cursor-pointer ${
+                workspaceTab === 'extract'
+                  ? 'bg-zinc-100 text-zinc-950 font-semibold'
+                  : 'text-zinc-400 hover:text-zinc-200'
+              }`}
+            >
+              Extract Frame
+            </button>
+          </div>
+        )}
+
       <div className="flex items-center gap-1.5 bg-zinc-900 border border-zinc-800 rounded-md p-0.5">
         {ratios.map(r => {
           const Icon = r.icon;
@@ -135,13 +171,14 @@ export function EditorHeader({ onOpenExport }: EditorHeaderProps) {
           title="Toggle Magnetic Snapping (S)"
           className={`flex items-center gap-1 px-2 py-1 rounded text-xs font-medium transition-all ${
             snapping
-              ? 'bg-zinc-800 text-blue-400'
+              ? 'bg-zinc-800 text-zinc-100'
               : 'text-zinc-500 hover:text-zinc-300'
           }`}
         >
           <Magnet className="w-3.5 h-3.5" />
           <span className="text-[11px]">Snap</span>
         </button>
+      </div>
       </div>
 
       {/* Right: History, AI Menu & Export */}
@@ -178,7 +215,7 @@ export function EditorHeader({ onOpenExport }: EditorHeaderProps) {
             onClick={() => setAiMenuOpen(!aiMenuOpen)}
             className="h-8 gap-1.5 border-zinc-800 bg-zinc-900 text-zinc-200 hover:bg-zinc-800 text-xs"
           >
-            <Sparkles className="w-3.5 h-3.5 text-indigo-400" />
+            <Sparkles className="w-3.5 h-3.5 text-zinc-400" />
             <span>AI Copilot</span>
             <ChevronDown className="w-3 h-3 text-zinc-400" />
           </Button>
@@ -228,7 +265,7 @@ export function EditorHeader({ onOpenExport }: EditorHeaderProps) {
           className="h-8 gap-1 text-xs text-zinc-400 hover:text-white cursor-pointer"
           title="Save Project JSON to Cache Now"
         >
-          {savedFlash ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Save className="w-3.5 h-3.5" />}
+          {savedFlash ? <Check className="w-3.5 h-3.5 text-zinc-200" /> : <Save className="w-3.5 h-3.5" />}
           <span className="hidden lg:inline">{savedFlash ? 'Saved' : 'Save'}</span>
         </Button>
 

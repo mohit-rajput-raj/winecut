@@ -37,11 +37,21 @@ import { buildFFmpegSpeedSetptsExpr } from './engine/velocity';
 import { renderMaskAlphaCanvas } from './engine/masks';
 import {
   canvasToPngBytes,
-  renderRichTextToCanvas,
+  renderPipBorderGlowFrameCanvas,
+  renderRoundedAlphaMaskCanvas,
   renderSvgStickerToCanvas,
 } from './engine/export-raster';
+import { buildTextOverlaySegments } from './engine/export-adapter';
+import { ensureFontsLoadedForClips } from './engine/font-manager';
+import { CANONICAL_STAGE_HEIGHT } from './engine/text-renderer';
 import { TRANSITION_PRESETS } from './presets/bundles';
-import { cacheMediaFile, isTauriRuntime, normalizeJoin, writeBinaryToDisk } from '../workspace/storage';
+import {
+  buildFFmpegCropToSlotFilters,
+  computeCornerRadiusPx,
+  getSlotRectsFromFramer,
+  resolvePipStyle,
+} from './engine/framer';
+import { isTauriRuntime, normalizeJoin, writeBinaryToDisk } from '../workspace/storage';
 
 export interface ProbeResult {
   has_video: boolean;
@@ -178,7 +188,6 @@ function buildClipAnimationFilters(clip: TimelineClip): {
 
 async function resolveAndProbeDiskAssets(
   project: EditorProject,
-  cachePath: string,
 ): Promise<{ pathMap: Map<string, string>; probes: Map<string, ProbeResult> }> {
   const pathMap = new Map<string, string>();
   const probes = new Map<string, ProbeResult>();
@@ -193,36 +202,36 @@ async function resolveAndProbeDiskAssets(
     const asset = project.mediaLibrary.find((a) => a.id === assetId);
     if (!asset) continue;
 
-    let diskPath = asset.cachedFilePath;
-    let probe: ProbeResult | null = null;
-
-    if (diskPath) {
-      try {
-        probe = await invoke<ProbeResult>('probe_media_streams', { path: diskPath });
-        if (!probe.has_video && !probe.has_audio) probe = null;
-      } catch {
-        probe = null;
-      }
+    if (asset.missing) {
+      throw new Error(
+        `Missing or moved source media "${asset.name}". Relink the file before exporting.`
+      );
     }
 
-    if (!probe && asset.url) {
-      try {
-        const resp = await fetch(asset.url);
-        const blob = await resp.blob();
-        const savedPath = await cacheMediaFile(cachePath, project.id, asset.id, asset.name, blob);
-        if (savedPath) {
-          diskPath = savedPath;
-          probe = await invoke<ProbeResult>('probe_media_streams', { path: savedPath });
-        }
-      } catch (err) {
-        console.warn('Re-materializing cached asset failed:', asset.name, err);
-      }
+    // Export always reads the full-quality original or managed file — never preview proxies.
+    const diskPath = asset.managedPath || asset.originalPath || asset.cachedFilePath;
+    if (!diskPath) {
+      throw new Error(
+        `No native filesystem path found for "${asset.name}". Re-import or relink the file.`
+      );
     }
 
-    if (diskPath) {
-      pathMap.set(assetId, diskPath);
-      if (probe) probes.set(assetId, probe);
+    let probe: ProbeResult | null;
+    try {
+      probe = await invoke<ProbeResult>('probe_media_streams', { path: diskPath });
+      if (!probe.has_video && !probe.has_audio) probe = null;
+    } catch {
+      probe = null;
     }
+
+    if (!probe) {
+      throw new Error(
+        `Unable to read source media at "${diskPath}" for "${asset.name}". Verify the drive is connected or relink the file.`
+      );
+    }
+
+    pathMap.set(assetId, diskPath);
+    probes.set(assetId, probe);
   }
 
   return { pathMap, probes };
@@ -280,10 +289,14 @@ export async function runNativeFFmpegExport({
 
   onProgress(6, 'Inspecting native FFmpeg capabilities & codecs...');
   await invoke<string>('check_ffmpeg_installed');
+  const scratchDir = cachePath || saveFolderPath;
   await invoke('ensure_directory', { path: saveFolderPath });
+  if (scratchDir !== saveFolderPath) {
+    await invoke('ensure_directory', { path: scratchDir });
+  }
 
   onProgress(12, 'Probing source streams on disk...');
-  const { pathMap: diskPaths, probes } = await resolveAndProbeDiskAssets(project, cachePath);
+  const { pathMap: diskPaths, probes } = await resolveAndProbeDiskAssets(project);
 
   const isClipping = project.mode === 'clipping';
   const targetRatio: AspectRatio = isClipping ? '9:16' : aspectRatio;
@@ -348,9 +361,7 @@ export async function runNativeFFmpegExport({
     }
     inputArgs.push('-t', sourceDur.toFixed(3), '-i', srcPath);
 
-    const topH = even(exportH * framerSettings.splitRatio);
-    const btmH = even(exportH - topH);
-    const actualOutH = topH + btmH;
+    const { topSlot, bottomSlot } = getSlotRectsFromFramer(framerSettings);
     const tb = framerSettings.topBox;
     const bb = framerSettings.bottomBox;
     const gradeFilters = buildFFmpegGradeFilters(
@@ -359,35 +370,139 @@ export async function runNativeFFmpegExport({
     const fxFilters = buildFFmpegLayerEffectFilters(primaryClippingVideo.layerEffects || []);
     const allColorFilters = [...gradeFilters, ...fxFilters];
     const colorSuffix = allColorFilters.length > 0 ? `,${allColorFilters.join(',')}` : '';
-
-    filterChains.push(
-      `[${inIdx}:v]setpts='${speedExpr}',fps=${targetFps}:round=near,settb=1/1000,setsar=1,format=rgb24${colorSuffix},split=2[vtop_src][vbtm_src]`,
-    );
-    filterChains.push(
-      `[vtop_src]crop=w='max(2,trunc(iw*${(tb.width / 100).toFixed(4)}/2)*2)':h='max(2,trunc(ih*${(tb.height / 100).toFixed(4)}/2)*2)':x='iw*${(tb.x / 100).toFixed(4)}':y='ih*${(tb.y / 100).toFixed(4)}',scale=${exportW}:${topH}:${scaleQualityFlags},setsar=1[vtop]`,
-    );
-    filterChains.push(
-      `[vbtm_src]crop=w='max(2,trunc(iw*${(bb.width / 100).toFixed(4)}/2)*2)':h='max(2,trunc(ih*${(bb.height / 100).toFixed(4)}/2)*2)':x='iw*${(bb.x / 100).toFixed(4)}':y='ih*${(bb.y / 100).toFixed(4)}',scale=${exportW}:${btmH}:${scaleQualityFlags},setsar=1[vbtm]`,
-    );
-
-    const divPx = Math.max(0, Math.round(framerSettings.dividerWidth * (actualOutH / 720)));
-    const divColor = (framerSettings.dividerColor || '#000000').replace('#', '0x');
-    const splitOutLabel = `clipbase_${++stepCount}`;
-    const vstackBase =
-      divPx > 0
-        ? `[vtop][vbtm]vstack=inputs=2,drawbox=x=0:y=${Math.max(0, topH - Math.floor(divPx / 2))}:w=${exportW}:h=${divPx}:color=${divColor}:t=fill`
-        : `[vtop][vbtm]vstack=inputs=2`;
-
-    filterChains.push(
-      `${vstackBase},scale=${exportW}:${exportH}:${scaleQualityFlags},format=rgb24,settb=1/1000,setpts=PTS+${primaryClippingVideo.timelineStart.toFixed(3)}/TB[${splitOutLabel}]`,
-    );
-
-    const nextBase = `base_${++stepCount}`;
     const endSec = (primaryClippingVideo.timelineStart + primaryClippingVideo.duration).toFixed(3);
-    filterChains.push(
-      `[${currentCanvasLabel}][${splitOutLabel}]overlay=0:0:format=rgb:eof_action=pass:shortest=0:enable='between(t,${primaryClippingVideo.timelineStart.toFixed(3)},${endSec})'[${nextBase}]`,
-    );
-    currentCanvasLabel = nextBase;
+
+    const topX = Math.round((topSlot.x / 100) * exportW);
+    const topY = Math.round((topSlot.y / 100) * exportH);
+    const topW = even((topSlot.width / 100) * exportW);
+    const topH = even((topSlot.height / 100) * exportH);
+    const topCropFilters = buildFFmpegCropToSlotFilters(tb, topW, topH, scaleQualityFlags, 'cover');
+
+    if (framerSettings.layout === 'single' || !bottomSlot) {
+      const soloOutLabel = `clipbase_${++stepCount}`;
+      filterChains.push(
+        `[${inIdx}:v]setpts='${speedExpr}',fps=${targetFps}:round=near,settb=1/1000,setsar=1,format=rgb24${colorSuffix},${topCropFilters.join(',')},format=rgb24,settb=1/1000,setpts=PTS+${primaryClippingVideo.timelineStart.toFixed(3)}/TB[${soloOutLabel}]`,
+      );
+      const nextBase = `base_${++stepCount}`;
+      filterChains.push(
+        `[${currentCanvasLabel}][${soloOutLabel}]overlay=${topX}:${topY}:format=rgb:eof_action=pass:shortest=0:enable='between(t,${primaryClippingVideo.timelineStart.toFixed(3)},${endSec})'[${nextBase}]`,
+      );
+      currentCanvasLabel = nextBase;
+    } else {
+      const btmX = Math.round((bottomSlot.x / 100) * exportW);
+      const btmY = Math.round((bottomSlot.y / 100) * exportH);
+      const btmW = framerSettings.layout === 'horizontal_split' ? Math.max(2, exportW - topW) : even((bottomSlot.width / 100) * exportW);
+      const btmH = framerSettings.layout === 'vertical_split' ? Math.max(2, exportH - topH) : even((bottomSlot.height / 100) * exportH);
+      const btmXAdj = framerSettings.layout === 'horizontal_split' ? topW : btmX;
+      const btmYAdj = framerSettings.layout === 'vertical_split' ? topH : btmY;
+      const btmCropFilters = buildFFmpegCropToSlotFilters(bb, btmW, btmH, scaleQualityFlags, 'cover');
+
+      filterChains.push(
+        `[${inIdx}:v]setpts='${speedExpr}',fps=${targetFps}:round=near,settb=1/1000,setsar=1,format=rgb24${colorSuffix},split=2[vtop_src][vbtm_src]`,
+      );
+      filterChains.push(
+        `[vtop_src]${topCropFilters.join(',')},format=rgb24,settb=1/1000[vtop_raw]`,
+      );
+      filterChains.push(
+        `[vbtm_src]${btmCropFilters.join(',')},format=rgb24,settb=1/1000,setpts=PTS+${primaryClippingVideo.timelineStart.toFixed(3)}/TB[vbtm]`,
+      );
+
+      // In PIP mode draw background (bottom) first then PIP overlay (top) with rounded corners, border & neon glow
+      const baseWithBtm = `base_${++stepCount}`;
+      filterChains.push(
+        `[${currentCanvasLabel}][vbtm]overlay=${btmXAdj}:${btmYAdj}:format=rgb:eof_action=pass:shortest=0:enable='between(t,${primaryClippingVideo.timelineStart.toFixed(3)},${endSec})'[${baseWithBtm}]`,
+      );
+
+      const topReadyLabel = `vtop_shifted_${++stepCount}`;
+      let pipFrameLabel: string | null = null;
+      let pipFrameX = topX;
+      let pipFrameY = topY;
+      let usedTopAlphaMask = false;
+
+      if (framerSettings.layout === 'pip') {
+        const pipStyle = resolvePipStyle(framerSettings);
+        const radPx = computeCornerRadiusPx(topW, topH, pipStyle.radiusPct);
+        const glowPx = pipStyle.neonGlow > 0 ? Math.round((pipStyle.neonGlow / 100) * 32 * (exportH / 960)) : 0;
+        const borderPx = pipStyle.borderWidth > 0 ? Math.max(1.5, pipStyle.borderWidth * (exportH / 720)) : 0;
+
+        if (radPx > 0.5) {
+          usedTopAlphaMask = true;
+          const rMaskCanvas = renderRoundedAlphaMaskCanvas(topW, topH, radPx);
+          const rMaskBytes = await canvasToPngBytes(rMaskCanvas);
+          const tempMask = normalizeJoin(scratchDir, `__winecut_pipmask_${Date.now()}.png`);
+          await writeBinaryToDisk(tempMask, rMaskBytes);
+          tempFilesToDelete.push(tempMask);
+
+          const mIdx = nextInputIdx++;
+          inputArgs.push('-loop', '1', '-t', primaryClippingVideo.duration.toFixed(3), '-i', tempMask);
+          const rgbaTop = `vtop_rgba_${++stepCount}`;
+          const mGray = `pip_mgray_${++stepCount}`;
+          filterChains.push(`[vtop_raw]format=rgba[${rgbaTop}]`);
+          filterChains.push(`[${mIdx}:v]fps=${targetFps}:round=near,settb=1/1000,format=gray[${mGray}]`);
+          filterChains.push(`[${rgbaTop}][${mGray}]alphamerge,setpts=PTS+${primaryClippingVideo.timelineStart.toFixed(3)}/TB[${topReadyLabel}]`);
+        }
+
+        if (borderPx > 0 || glowPx > 0) {
+          const padPx = Math.max(8, Math.ceil(glowPx * 1.6 + borderPx));
+          const frameCanvas = renderPipBorderGlowFrameCanvas(
+            topW,
+            topH,
+            padPx,
+            radPx,
+            borderPx,
+            pipStyle.borderColor,
+            pipStyle.borderColor,
+            glowPx,
+          );
+          const frameBytes = await canvasToPngBytes(frameCanvas);
+          const tempFrame = normalizeJoin(scratchDir, `__winecut_pipframe_${Date.now()}.png`);
+          await writeBinaryToDisk(tempFrame, frameBytes);
+          tempFilesToDelete.push(tempFrame);
+
+          const fIdx = nextInputIdx++;
+          inputArgs.push('-loop', '1', '-t', primaryClippingVideo.duration.toFixed(3), '-i', tempFrame);
+          const fLbl = `pip_frame_${++stepCount}`;
+          filterChains.push(
+            `[${fIdx}:v]fps=${targetFps}:round=near,settb=1/1000,format=rgba,setpts=PTS+${primaryClippingVideo.timelineStart.toFixed(3)}/TB[${fLbl}]`,
+          );
+          pipFrameLabel = fLbl;
+          pipFrameX = topX - padPx;
+          pipFrameY = topY - padPx;
+        }
+      }
+
+      if (!usedTopAlphaMask) {
+        filterChains.push(
+          `[vtop_raw]setpts=PTS+${primaryClippingVideo.timelineStart.toFixed(3)}/TB[${topReadyLabel}]`,
+        );
+      }
+
+      const baseWithTop = `base_${++stepCount}`;
+      filterChains.push(
+        `[${baseWithBtm}][${topReadyLabel}]overlay=${topX}:${topY}:format=rgb:eof_action=pass:shortest=0:enable='between(t,${primaryClippingVideo.timelineStart.toFixed(3)},${endSec})'[${baseWithTop}]`,
+      );
+      currentCanvasLabel = baseWithTop;
+
+      if (pipFrameLabel) {
+        const baseWithFrame = `base_${++stepCount}`;
+        filterChains.push(
+          `[${currentCanvasLabel}][${pipFrameLabel}]overlay=${pipFrameX}:${pipFrameY}:format=rgb:eof_action=pass:shortest=0:enable='between(t,${primaryClippingVideo.timelineStart.toFixed(3)},${endSec})'[${baseWithFrame}]`,
+        );
+        currentCanvasLabel = baseWithFrame;
+      }
+
+      const divPx = Math.max(0, Math.round(framerSettings.dividerWidth * (exportH / 720)));
+      const divColor = (framerSettings.dividerColor || '#000000').replace('#', '0x');
+      if (divPx > 0 && framerSettings.layout !== 'pip') {
+        const divBase = `base_${++stepCount}`;
+        const drawCmd =
+          framerSettings.layout === 'horizontal_split'
+            ? `drawbox=x=${Math.max(0, topW - Math.floor(divPx / 2))}:y=0:w=${divPx}:h=${exportH}:color=${divColor}:t=fill:enable='between(t,${primaryClippingVideo.timelineStart.toFixed(3)},${endSec})'`
+            : `drawbox=x=0:y=${Math.max(0, topH - Math.floor(divPx / 2))}:w=${exportW}:h=${divPx}:color=${divColor}:t=fill:enable='between(t,${primaryClippingVideo.timelineStart.toFixed(3)},${endSec})'`;
+        filterChains.push(`[${currentCanvasLabel}]${drawCmd}[${divBase}]`);
+        currentCanvasLabel = divBase;
+      }
+    }
 
     if (
       probe?.has_audio &&
@@ -442,7 +557,7 @@ export async function runNativeFFmpegExport({
         const rasterSize = Math.max(256, Math.min(2400, scaledW));
         const stickerCanvas = await renderSvgStickerToCanvas(clip.stickerSvg, rasterSize);
         const bytes = await canvasToPngBytes(stickerCanvas);
-        const tempSticker = normalizeJoin(saveFolderPath, `__winecut_sticker_${clip.id}_${Date.now()}.png`);
+        const tempSticker = normalizeJoin(scratchDir, `__winecut_sticker_${clip.id}_${Date.now()}.png`);
         await writeBinaryToDisk(tempSticker, bytes);
         tempFilesToDelete.push(tempSticker);
 
@@ -489,11 +604,20 @@ export async function runNativeFFmpegExport({
       }
 
       const clipScale = clamp(clip.transform.scale || 1, 0.1, 4.0);
-      const scaledW = even(exportW * clipScale);
-      const scaledH = even(exportH * clipScale);
+      const slotW = clip.slotRect ? even((clip.slotRect.width / 100) * exportW) : exportW;
+      const slotH = clip.slotRect ? even((clip.slotRect.height / 100) * exportH) : exportH;
+      const scaledW = even(slotW * clipScale);
+      const scaledH = even(slotH * clipScale);
 
-      const fitFilter =
-        clip.type === 'image' && clip.fitMode === 'contain'
+      const fitFilter = clip.sourceCrop
+        ? buildFFmpegCropToSlotFilters(
+            clip.sourceCrop,
+            scaledW,
+            scaledH,
+            scaleQualityFlags,
+            clip.slotFitMode ?? 'cover',
+          ).join(',')
+        : clip.type === 'image' && clip.fitMode === 'contain'
           ? `scale=${scaledW}:${scaledH}:force_original_aspect_ratio=decrease:${scaleQualityFlags},pad=${scaledW}:${scaledH}:(ow-iw)/2:(oh-ih)/2:color=black@0`
           : clip.type === 'image' && clip.fitMode === 'fill'
             ? `scale=${scaledW}:${scaledH}:${scaleQualityFlags}`
@@ -513,6 +637,15 @@ export async function runNativeFFmpegExport({
         anim.needsAlpha ||
         (clip.type === 'image' && clip.fitMode === 'contain');
 
+      const dividerFilters: string[] = [];
+      if (clip.dividerBelow && clip.dividerBelow.width > 0) {
+        const divPx = Math.max(1, Math.round(clip.dividerBelow.width * (exportH / 720)));
+        const divColor = (clip.dividerBelow.color || '#000000').replace('#', '0x');
+        dividerFilters.push(
+          `drawbox=x=0:y=${Math.max(0, scaledH - divPx)}:w=${scaledW}:h=${divPx}:color=${divColor}:t=fill`,
+        );
+      }
+
       const chain: string[] = [
         `[${inIdx}:v]setpts='${speedExpr}',fps=${targetFps}:round=near,settb=1/1000`,
         fitFilter,
@@ -520,6 +653,7 @@ export async function runNativeFFmpegExport({
         'format=rgb24',
         ...gradeFilters,
         ...fxFilters,
+        ...dividerFilters,
       ];
 
       if (needAlpha) {
@@ -540,7 +674,7 @@ export async function runNativeFFmpegExport({
       if (hasMask && clip.mask) {
         const maskCanvas = renderMaskAlphaCanvas(clip.mask, scaledW, scaledH);
         const maskBytes = await canvasToPngBytes(maskCanvas);
-        const tempMask = normalizeJoin(saveFolderPath, `__winecut_mask_${clip.id}_${Date.now()}.png`);
+        const tempMask = normalizeJoin(scratchDir, `__winecut_mask_${clip.id}_${Date.now()}.png`);
         await writeBinaryToDisk(tempMask, maskBytes);
         tempFilesToDelete.push(tempMask);
 
@@ -553,6 +687,35 @@ export async function runNativeFFmpegExport({
         );
         filterChains.push(`[${layerLabel}][${maskGray}]alphamerge[${maskedLayer}]`);
         layerLabel = maskedLayer;
+      }
+
+      const slotRadPx =
+        clip.sourceCrop && clip.slotRect
+          ? computeCornerRadiusPx(
+              scaledW,
+              scaledH,
+              clip.borderRadiusPct,
+              clip.borderRadius ? clip.borderRadius * (exportH / CANONICAL_STAGE_HEIGHT) : 0,
+            )
+          : 0;
+      if (slotRadPx > 0.5) {
+        const rMaskCanvas = renderRoundedAlphaMaskCanvas(scaledW, scaledH, slotRadPx);
+        const rMaskBytes = await canvasToPngBytes(rMaskCanvas);
+        const tempRMask = normalizeJoin(scratchDir, `__winecut_rmask_${clip.id}_${Date.now()}.png`);
+        await writeBinaryToDisk(tempRMask, rMaskBytes);
+        tempFilesToDelete.push(tempRMask);
+
+        const rMaskIdx = nextInputIdx++;
+        inputArgs.push('-loop', '1', '-t', clip.duration.toFixed(3), '-i', tempRMask);
+        const rgbaSlot = `vslot_rgba_${stepCount++}`;
+        const rGray = `rmgray_${stepCount++}`;
+        const rMasked = `vrmasked_${stepCount++}`;
+        filterChains.push(`[${layerLabel}]format=rgba[${rgbaSlot}]`);
+        filterChains.push(
+          `[${rMaskIdx}:v]fps=${targetFps}:round=near,settb=1/1000,format=gray[${rGray}]`,
+        );
+        filterChains.push(`[${rgbaSlot}][${rGray}]alphamerge[${rMasked}]`);
+        layerLabel = rMasked;
       }
 
       const outgoingTr = transitions.find((t) => t.trackId === track.id && t.fromClipId === clip.id);
@@ -637,16 +800,73 @@ export async function runNativeFFmpegExport({
       }
 
       const anim = buildClipAnimationFilters(clip);
-      const offsetX = Math.round((clip.transform.x || 0) * (exportW / 680));
-      const offsetY = Math.round((clip.transform.y || 0) * (exportH / 382));
-      const xExpr = anim.motionDxExpr === '0' ? `(W-w)/2+${offsetX}` : `(W-w)/2+${offsetX}+${anim.motionDxExpr}`;
-      const yExpr = anim.motionDyExpr === '0' ? `(H-h)/2+${offsetY}` : `(H-h)/2+${offsetY}+${anim.motionDyExpr}`;
+      const stageScale = exportH / CANONICAL_STAGE_HEIGHT;
+      const offsetX = Math.round((clip.transform.x || 0) * stageScale);
+      const offsetY = Math.round((clip.transform.y || 0) * stageScale);
+      const baseAnchorX = clip.slotRect
+        ? `${Math.round((clip.slotRect.x / 100) * exportW)}+(${even((clip.slotRect.width / 100) * exportW)}-w)/2+${offsetX}`
+        : `(W-w)/2+${offsetX}`;
+      const baseAnchorY = clip.slotRect
+        ? `${Math.round((clip.slotRect.y / 100) * exportH)}+(${even((clip.slotRect.height / 100) * exportH)}-h)/2+${offsetY}`
+        : `(H-h)/2+${offsetY}`;
+      const xExpr = anim.motionDxExpr === '0' ? baseAnchorX : `${baseAnchorX}+${anim.motionDxExpr}`;
+      const yExpr = anim.motionDyExpr === '0' ? baseAnchorY : `${baseAnchorY}+${anim.motionDyExpr}`;
       const endSec = (clip.timelineStart + clip.duration).toFixed(3);
       const nextCanvasLabel = `base_${++stepCount}`;
       filterChains.push(
         `[${currentCanvasLabel}][${layerLabel}]overlay=x='${xExpr}':y='${yExpr}':format=rgb:eof_action=pass:shortest=0:enable='between(t,${clip.timelineStart.toFixed(3)},${endSec})'[${nextCanvasLabel}]`,
       );
       currentCanvasLabel = nextCanvasLabel;
+
+      if (clip.sourceCrop && clip.slotRect) {
+        const slotW = even((clip.slotRect.width / 100) * exportW);
+        const slotH = even((clip.slotRect.height / 100) * exportH);
+        const clipScale = clamp(clip.transform.scale || 1, 0.1, 4.0);
+        const targetW = even(slotW * clipScale);
+        const targetH = even(slotH * clipScale);
+        const slotRadPx = computeCornerRadiusPx(
+          targetW,
+          targetH,
+          clip.borderRadiusPct,
+          clip.borderRadius ? clip.borderRadius * (exportH / CANONICAL_STAGE_HEIGHT) : 0,
+        );
+        const bw = (clip.borderWidth || 0) * (exportH / 720);
+        const bc = clip.borderColor || '#ffffff';
+        const neonPct = clip.neonGlowIntensity || 0;
+        const glowPx = neonPct > 0 ? Math.round((neonPct / 100) * 32 * (exportH / 960)) : 0;
+        if (bw > 0 || glowPx > 0) {
+          const padPx = Math.max(8, Math.ceil(glowPx * 1.6 + bw));
+          const borderPx = bw > 0 ? Math.max(1.5, bw) : 0;
+          const frameCanvas = renderPipBorderGlowFrameCanvas(
+            targetW,
+            targetH,
+            padPx,
+            slotRadPx,
+            borderPx,
+            bc,
+            clip.neonGlowColor || bc,
+            glowPx,
+          );
+          const frameBytes = await canvasToPngBytes(frameCanvas);
+          const tempFrame = normalizeJoin(scratchDir, `__winecut_slotframe_${clip.id}_${Date.now()}.png`);
+          await writeBinaryToDisk(tempFrame, frameBytes);
+          tempFilesToDelete.push(tempFrame);
+
+          const fIdx = nextInputIdx++;
+          inputArgs.push('-loop', '1', '-t', clip.duration.toFixed(3), '-i', tempFrame);
+          const fLbl = `slotframe_${++stepCount}`;
+          filterChains.push(
+            `[${fIdx}:v]fps=${targetFps}:round=near,settb=1/1000,format=rgba,setpts=PTS+${clip.timelineStart.toFixed(3)}/TB[${fLbl}]`,
+          );
+          const fxExpr = anim.motionDxExpr === '0' ? `(${baseAnchorX})-${padPx}` : `(${baseAnchorX})+${anim.motionDxExpr}-${padPx}`;
+          const fyExpr = anim.motionDyExpr === '0' ? `(${baseAnchorY})-${padPx}` : `(${baseAnchorY})+${anim.motionDyExpr}-${padPx}`;
+          const afterFrameLabel = `base_${++stepCount}`;
+          filterChains.push(
+            `[${currentCanvasLabel}][${fLbl}]overlay=x='${fxExpr}':y='${fyExpr}':format=rgb:eof_action=pass:shortest=0:enable='between(t,${clip.timelineStart.toFixed(3)},${endSec})'[${afterFrameLabel}]`,
+          );
+          currentCanvasLabel = afterFrameLabel;
+        }
+      }
     }
   }
 
@@ -703,41 +923,59 @@ export async function runNativeFFmpegExport({
     }
   }
 
-  // Rich Styled Text Rasterization -> Transparent RGBA PNG Overlay composited in full RGB
+  // Rich Styled & Animated Text Rasterization -> Frame-Accurate RGBA Overlay Compositing in Full RGB
   const textTracks = project.timeline.tracks.filter((t) => t.type === 'text' && t.visible);
+  const allTextClips = textTracks.flatMap((t) => t.clips).filter((c) => Boolean(c.textContent || c.motionElements?.length));
+  if (allTextClips.length > 0) {
+    onProgress?.(20, 'Loading custom & Google fonts for typography layers...');
+    await ensureFontsLoadedForClips(allTextClips);
+  }
+
   for (const track of textTracks) {
     for (const clip of track.clips) {
-      if (!clip.textContent) continue;
-      const txtCanvas = renderRichTextToCanvas(clip, exportH);
-      const txtBytes = await canvasToPngBytes(txtCanvas);
-      const tempTxt = normalizeJoin(saveFolderPath, `__winecut_text_${clip.id}_${Date.now()}.png`);
-      await writeBinaryToDisk(tempTxt, txtBytes);
-      tempFilesToDelete.push(tempTxt);
+      if (!clip.textContent && (!clip.motionElements || clip.motionElements.length === 0)) continue;
 
-      const inIdx = nextInputIdx++;
-      inputArgs.push('-loop', '1', '-t', clip.duration.toFixed(3), '-i', tempTxt);
+      onProgress?.(22, `Rendering animated overlay frames for "${clip.name}"...`);
+      const plan = await buildTextOverlaySegments({
+        clip,
+        exportW,
+        exportH,
+        fps: targetFps,
+        scratchDir,
+        writeBinary: writeBinaryToDisk,
+        joinPath: normalizeJoin,
+      });
 
-      const clipScale = clamp(clip.transform.scale || 1, 0.2, 4.0);
-      const scaledTxtW = even(txtCanvas.width * clipScale);
-      const anim = buildClipAnimationFilters(clip);
-      const txtLabel = `txtpng_${++stepCount}`;
-      const txtChain = [
-        `[${inIdx}:v]fps=${targetFps}:round=near,settb=1/1000,scale=${scaledTxtW}:-2:${scaleQualityFlags},format=rgba`,
-        ...anim.alphaFilters,
-        `setpts=PTS+${clip.timelineStart.toFixed(3)}/TB`,
-      ];
-      filterChains.push(`${txtChain.join(',')}[${txtLabel}]`);
+      for (let sIdx = 0; sIdx < plan.segments.length; sIdx++) {
+        const seg = plan.segments[sIdx]!;
+        tempFilesToDelete.push(...seg.tempFilesCreated);
 
-      const dx = Math.round((clip.transform.x || 0) * (exportW / 680));
-      const dy = Math.round((clip.transform.y || 0) * (exportH / 382));
-      const startStr = clip.timelineStart.toFixed(3);
-      const endStr = (clip.timelineStart + clip.duration).toFixed(3);
-      const nextCanvas = `txt_${++stepCount}`;
+        const inIdx = nextInputIdx++;
+        if (seg.kind === 'png-sequence') {
+          inputArgs.push('-framerate', String(seg.fps), '-i', seg.pathOrPattern);
+        } else {
+          const segDur = Math.max(0.04, seg.endSec - seg.startSec + 1 / targetFps);
+          inputArgs.push('-loop', '1', '-t', segDur.toFixed(3), '-i', seg.pathOrPattern);
+        }
 
-      filterChains.push(
-        `[${currentCanvasLabel}][${txtLabel}]overlay=x='(W-w)/2+${dx}':y='H*0.84-h/2+${dy}':format=rgb:eof_action=pass:shortest=0:enable='between(t,${startStr},${endStr})'[${nextCanvas}]`,
-      );
-      currentCanvasLabel = nextCanvas;
+        const txtLabel = `txtseg_${++stepCount}`;
+        filterChains.push(
+          `[${inIdx}:v]fps=${targetFps}:round=near,settb=1/1000,format=rgba,setpts=PTS+${seg.startSec.toFixed(3)}/TB[${txtLabel}]`,
+        );
+
+        const startStr = seg.startSec.toFixed(3);
+        const endStr = seg.endSec.toFixed(3);
+        const enableExpr =
+          sIdx < plan.segments.length - 1
+            ? `gte(t,${startStr})*lt(t,${endStr})`
+            : `between(t,${startStr},${endStr})`;
+
+        const nextCanvas = `txt_${++stepCount}`;
+        filterChains.push(
+          `[${currentCanvasLabel}][${txtLabel}]overlay=x=${seg.x}:y=${seg.y}:format=rgb:eof_action=pass:shortest=0:enable='${enableExpr}'[${nextCanvas}]`,
+        );
+        currentCanvasLabel = nextCanvas;
+      }
     }
   }
 
@@ -768,7 +1006,7 @@ export async function runNativeFFmpegExport({
   }
 
   const filterGraphText = filterChains.join(';\n');
-  const tempFilterFile = normalizeJoin(saveFolderPath, `__winecut_filter_${Date.now()}.txt`);
+  const tempFilterFile = normalizeJoin(scratchDir, `__winecut_filter_${Date.now()}.txt`);
   await writeBinaryToDisk(tempFilterFile, new TextEncoder().encode(filterGraphText));
   tempFilesToDelete.push(tempFilterFile);
 
